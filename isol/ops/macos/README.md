@@ -15,11 +15,25 @@ python3 ops/macos/prepare.py \
 bash "$HOME/Library/Application Support/iSOL/start.sh"
 ```
 
+Compose의 기본 실행 이미지는 Java 17 JAR에 맞춘다. Java 25로 빌드한 JAR을 운영할 경우 실행 디렉터리의 `.env`에 `ISOL_JAVA_IMAGE=eclipse-temurin:25-jre`를 설정한다.
+
 메리츠 종목 마스터를 사용할 때는 `master/`에 국내·미국 `.mst` 파일을 배치하고 로컬 `.env`에 `ISOL_MERITZ_MASTER_DIR=/master`를 추가한다. 시세 서비스의 `.env`에는 `MERITZ_APP_KEY`, `MERITZ_APP_SECRET`, `MERITZ_MAC_ADDRESS`를 넣는다. 단말 MAC 주소는 구분자 없는 12자리 대문자 16진수다. 이 설정을 바꾼 뒤 `docker --context colima-isol compose up -d --no-deps market`으로 반영한다. [메리츠 공통 헤더](https://openapi.imeritz.com/apiservice/common)
 
 MySQL 초기 비밀번호는 Docker 볼륨 생성 시 반영되므로 볼륨을 사용 중이면 파일과 DB 사용자 비밀번호를 같이 갱신한다.
 
 `GET http://127.0.0.1:41800/api/child/auth/main`과 보호자의 `/api/parent/auth/main`이 둘 다 200을 반환하는지 확인한다. 재배포 시 바이너리나 Caddy 설정을 교체한 경우 해당 컨테이너를 재생성한다. MySQL과 MongoDB는 기존 볼륨을 유지한다.
+
+## 원장 독립 배포
+
+Caddy는 자녀·보호자 API에 직접 요청을 전달한다. 역할 API는 전용 네트워크의 `https://ledger:8083`에서 TLS 호스트 이름과 배포용 CA를 확인하고 기존 서비스 인증 키를 보낸다. 원장에는 호스트 포트를 지정하지 않는다. 원장과 MySQL 사이에는 별도 네트워크를 둔다. 구버전의 계좌 명령은 같은 `/internal/account/v1` 계약으로 처리한다.
+
+`prepare.py`는 `ledger-tls/`에 CA와 원장 인증서를 준비한다. 이미 실행 중인 환경에서 인증서를 준비하거나 갱신할 때는 `python3 ops/macos/ledger_tls.py "$isol_runtime"`를 실행한다. `isol_runtime`은 해당 배포 디렉터리의 경로다. 만료까지 30일 이내이면 기존 공개 CA를 유지하고 원장 인증서를 갱신한다. CA 비밀키는 호스트에 보관하며 컨테이너에는 원장 서비스 키 쌍 또는 검증용 공개 CA만 연결한다.
+
+같은 TLS 설정에서 원장 JAR이나 인증서를 바꾼 경우 배포 디렉터리에서 `docker --context colima-isol compose up -d --no-deps --force-recreate ledger`를 실행한다. 원장의 TLS 연결과 양쪽 API 응답을 확인한다. 자녀·보호자 API와 Caddy 컨테이너는 그대로 요청을 처리한다.
+
+네트워크를 공유하던 배포에서 처음 전환할 때는 Compose, Caddy 설정, 역할 API와 원장 JAR을 한 세트로 백업한다. 새 설정과 JAR을 실행 경로에 놓고 `docker --context colima-isol compose up -d --no-deps --wait --wait-timeout 40 mysql`로 기존 MySQL 볼륨에 전용 네트워크를 붙인다. 이어서 `docker --context colima-isol compose up -d --no-deps --force-recreate ledger child parent web`으로 서비스 주소를 전환한다. 첫 전환은 MySQL과 역할 API 재기동이 필요하다.
+
+첫 전환을 롤백할 때는 백업한 설정과 JAR을 복원한다. Compose에서 MySQL을 재기동해 준비 상태를 확인하고 원장을 먼저 재생성한 뒤 자녀·보호자 API와 Caddy를 재생성한다. 기존 볼륨을 계속 사용한다.
 
 ## 고정 도메인과 HTTPS
 

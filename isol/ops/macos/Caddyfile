@@ -31,12 +31,12 @@
 	handle_path /api/child/* {
 		rewrite * /api{uri}
 		header Cache-Control no-store
-		import isol_api_proxy ledger:8080
+		import isol_api_proxy child:8080
 	}
 	handle_path /api/parent/* {
 		rewrite * /api{uri}
 		header Cache-Control no-store
-		import isol_api_proxy ledger:8081
+		import isol_api_proxy parent:8081
 	}
 
 	@assets path /child/assets/* /parent/assets/* /child/stock-logos/* /parent/stock-logos/*

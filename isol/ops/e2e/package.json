@@ -7,7 +7,8 @@
     "test:identity": "node identity-flows.cjs",
     "test:payment": "node payment-flows.cjs",
     "test:learning-market": "node learning-market-flows.cjs",
-    "test:routes": "node route-visual-scan.cjs"
+    "test:routes": "node route-visual-scan.cjs",
+    "test:ledger": "node ledger-isolation.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

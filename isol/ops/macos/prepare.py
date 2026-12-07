@@ -22,6 +22,8 @@ def replace_file(source, destination):
 
 
 def main():
+    from ledger_tls import prepare_ledger_tls
+
     parser = argparse.ArgumentParser(description="Prepare an iSOL deployment directory on this Mac.")
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--child-dist", type=Path, required=True)
@@ -42,6 +44,7 @@ def main():
             parser.error(f"Build {role} with base /{role}/ first.")
 
     target.mkdir(parents=True, exist_ok=True)
+    prepare_ledger_tls(target)
     config = target / ".env"
     if not config.exists():
         secret_names = ("MYSQL_ROOT_PASSWORD", "MYSQL_API_PASSWORD", "MYSQL_LEDGER_PASSWORD",

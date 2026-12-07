@@ -1,7 +1,7 @@
 name: isol
 
 x-java: &java
-  image: eclipse-temurin:17-jre
+  image: ${ISOL_JAVA_IMAGE:-eclipse-temurin:17-jre}
   restart: unless-stopped
   environment:
     TZ: Asia/Seoul
@@ -33,8 +33,10 @@ x-api-environment: &api-environment
   ISOL_ACTIVITY_DB_USERNAME: isol_api
   ISOL_ACTIVITY_DB_PASSWORD: ${MYSQL_API_PASSWORD}
   NOTIFICATION_DB_URI: mongodb://isol_api:${MONGO_API_PASSWORD:?missing MONGO_API_PASSWORD}@mongo:27017/notificationDatabase
-  ISOL_ACCOUNT_SERVICE_URL: http://127.0.0.1:8083
+  ISOL_ACCOUNT_SERVICE_URL: https://ledger:8083
   ISOL_ACCOUNT_SERVICE_KEY: ${ISOL_ACCOUNT_SERVICE_KEY:?missing ISOL_ACCOUNT_SERVICE_KEY}
+  ISOL_ACCOUNT_SERVICE_SSL_BUNDLE: ledger
+  SPRING_SSL_BUNDLE_PEM_LEDGER_TRUSTSTORE_CERTIFICATE: file:/run/isol/ledger-ca.crt
   ISOL_MARKET_SERVICE_URL: http://market:8082
   ISOL_MARKET_SERVICE_KEY: ${ISOL_MARKET_SERVICE_KEY:?missing ISOL_MARKET_SERVICE_KEY}
   ISOL_LOAN_SERVICING_ENABLED: 'true'
@@ -47,6 +49,14 @@ x-api-environment: &api-environment
   DART_URL: ${DART_URL:-http://127.0.0.1:1}
   DART_KEY: ${DART_KEY:-}
 
+x-ledger-trust: &ledger-trust
+  type: bind
+  source: ./ledger-tls/ca.crt
+  target: /run/isol/ledger-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   mysql:
     image: mysql:8.4.11
@@ -56,6 +66,7 @@ services:
       MYSQL_API_PASSWORD: ${MYSQL_API_PASSWORD}
       MYSQL_LEDGER_PASSWORD: ${MYSQL_LEDGER_PASSWORD:?missing MYSQL_LEDGER_PASSWORD}
     command: [--innodb-buffer-pool-size=128M, --mysqlx=OFF]
+    networks: [default, ledger_storage]
     volumes:
       - mysql:/var/lib/mysql
       - ./mysql-init:/docker-entrypoint-initdb.d:ro
@@ -85,6 +96,7 @@ services:
 
   ledger:
     <<: *java
+    networks: [ledger_internal, ledger_storage]
     depends_on:
       mysql:
         condition: service_healthy
@@ -95,9 +107,27 @@ services:
       ISOL_ACCOUNT_WRITER_DB_URL: jdbc:mysql://mysql:3306/isol_external
       ISOL_ACCOUNT_WRITER_DB_USERNAME: isol_ledger
       ISOL_ACCOUNT_WRITER_DB_PASSWORD: ${MYSQL_LEDGER_PASSWORD}
-    entrypoint: [java, -jar, /app.jar, --server.port=8083]
+      SERVER_ADDRESS: '0.0.0.0'
+      SERVER_PORT: '8083'
+      SERVER_SSL_ENABLED: 'true'
+      SERVER_SSL_BUNDLE: ledger
+      SPRING_SSL_BUNDLE_PEM_LEDGER_KEYSTORE_CERTIFICATE: file:/run/isol/ledger.crt
+      SPRING_SSL_BUNDLE_PEM_LEDGER_KEYSTORE_PRIVATEKEY: file:/run/isol/ledger.key
+    entrypoint: [java, -jar, /app.jar]
     volumes:
       - ./jars/server-ledger.jar:/app.jar:ro
+      - type: bind
+        source: ./ledger-tls/ledger.crt
+        target: /run/isol/ledger.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./ledger-tls/ledger.key
+        target: /run/isol/ledger.key
+        read_only: true
+        bind:
+          create_host_path: false
 
   market:
     <<: *java
@@ -116,10 +146,9 @@ services:
 
   child:
     <<: *java
-    network_mode: service:ledger
+    networks: [default, ledger_internal]
     depends_on:
-      ledger: {condition: service_started, restart: true}
-      market: {condition: service_started}
+      mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
     environment:
       <<: *api-environment
@@ -127,13 +156,13 @@ services:
     entrypoint: [java, -jar, /app.jar]
     volumes:
       - ./jars/server-child.jar:/app.jar:ro
+      - *ledger-trust
 
   parent:
     <<: *java
-    network_mode: service:ledger
+    networks: [default, ledger_internal]
     depends_on:
-      ledger: {condition: service_started, restart: true}
-      market: {condition: service_started}
+      mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
     environment:
       <<: *api-environment
@@ -141,11 +170,11 @@ services:
     entrypoint: [java, -jar, /app.jar]
     volumes:
       - ./jars/server-parent.jar:/app.jar:ro
+      - *ledger-trust
 
   web:
     image: caddy:2-alpine
     restart: unless-stopped
-    depends_on: [child, parent]
     ports:
       - 127.0.0.1:${ISOL_WEB_PORT:-41800}:80
     environment:
@@ -170,6 +199,10 @@ volumes:
   mongo:
 
 networks:
+  ledger_internal:
+    internal: true
+  ledger_storage:
+    internal: true
   tunnel_ingress:
     ipam:
       config:

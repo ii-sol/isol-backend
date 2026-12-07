@@ -10,6 +10,7 @@ import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -33,6 +34,7 @@ class LedgerHttpContractTest {
     private final String parentNumber = "270-2222-3333-03";
     @LocalServerPort int port;
     @Autowired DataSource dataSource;
+    @Autowired SslBundles sslBundles;
     JdbcTemplate jdbc;
 
     @BeforeEach
@@ -61,7 +63,7 @@ class LedgerHttpContractTest {
         int unsigned = RestClient.create(url).post().uri("/internal/account/v1/accounts").body("{}")
                 .exchange((request, response) -> response.getStatusCode().value());
         assertThat(unsigned).isEqualTo(401);
-        var remote = new RemoteAccountPosting(url, "local_ledger_http_contract_key");
+        var remote = new RemoteAccountPosting(url, "local_ledger_http_contract_key", "", sslBundles);
         remote.open(new NewAccount(childNumber, 11, 1));
         remote.open(new NewAccount(parentNumber, 12, 3));
         assertThat(jdbc.queryForList("SELECT balance FROM account ORDER BY user_sn", Integer.class))
@@ -91,6 +93,14 @@ class LedgerHttpContractTest {
         assertThatThrownBy(() -> remote.post(lateAllowance)).isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_history", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void enforcesTransportForAccountCalls() {
+        assertThatThrownBy(() -> new RemoteAccountPosting("http://ledger:8083", "local_ledger_http_contract_key", "", sslBundles))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("HTTPS origin");
+        assertThatThrownBy(() -> new RemoteAccountPosting("http://127.0.0.1:" + port, "local_ledger_http_contract_key", "ledger", sslBundles))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires an HTTPS origin");
     }
 
     @Test

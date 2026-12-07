@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
@@ -28,7 +29,9 @@ class RemoteAccountPosting implements AccountPosting {
     private final RestClient client;
 
     RemoteAccountPosting(@Value("${isol.account.service.url}") String origin,
-                         @Value("${isol.account.service.key:}") String key) {
+                         @Value("${isol.account.service.key:}") String key,
+                         @Value("${isol.account.service.ssl-bundle:}") String sslBundle,
+                         SslBundles sslBundles) {
         URI uri = URI.create(origin);
         if (!secureOrigin(uri)) {
             throw new IllegalArgumentException("The account writer URL must be an HTTPS origin or a loopback HTTP origin");
@@ -36,7 +39,14 @@ class RemoteAccountPosting implements AccountPosting {
         if (!AccountServiceCredential.valid(key)) {
             throw new IllegalArgumentException("An account service credential is required");
         }
-        var factory = new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build());
+        var http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2));
+        if (!sslBundle.isBlank()) {
+            if (!"https".equals(uri.getScheme())) {
+                throw new IllegalArgumentException("An account service SSL bundle requires an HTTPS origin");
+            }
+            http.sslContext(sslBundles.getBundle(sslBundle).createSslContext());
+        }
+        var factory = new JdkClientHttpRequestFactory(http.build());
         factory.setReadTimeout(Duration.ofSeconds(4));
         client = RestClient.builder().baseUrl(origin).requestFactory(factory)
                 .defaultHeader(AccountServiceCredential.HEADER, key).build();
