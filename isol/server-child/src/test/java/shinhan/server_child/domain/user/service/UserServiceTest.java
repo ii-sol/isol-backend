@@ -8,6 +8,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import shinhan.server_child.domain.user.service.UserService;
 import shinhan.server_common.domain.user.dto.*;
@@ -43,6 +44,9 @@ public class UserServiceTest {
 
     @Mock
     private ChildManageRepository childManageRepository;
+
+    @Mock
+    private ApplicationEventPublisher events;
 
     @InjectMocks
     private UserService userService;
@@ -153,6 +157,16 @@ public class UserServiceTest {
     }
 
     @Test
+    void editsProfileWithoutChangingTheCurrentPhone() {
+        var update = new UserUpdateRequest(mockChild.getPhoneNum(), "이름변경", Date.valueOf("2000-02-29"), 2);
+        update.setSerialNum(childSn);
+        when(childRepository.findByPhoneNum(mockChild.getPhoneNum())).thenReturn(Optional.of(mockChild));
+        when(childRepository.save(mockChild)).thenReturn(mockChild);
+
+        assertThat(userService.updateUser(update).getName()).isEqualTo("이름변경");
+    }
+
+    @Test
     public void updateUser_WhenPhoneNumExists_ShouldThrowInternalError() {
         UserUpdateRequest updateRequest = new UserUpdateRequest(
             "010-1234-5678",
@@ -189,6 +203,20 @@ public class UserServiceTest {
         int familyId = userService.connectFamily(request);
 
         assertThat(familyId).isEqualTo(family.getId());
+        verify(events).publishEvent(new UserService.FamilyLinked(parentsSn, mockChild.getName()));
+    }
+
+    @Test
+    void retryingFamilyConnectionKeepsExistingLinkAndNotification() {
+        FamilySaveRequest request = new FamilySaveRequest(childSn, mockParents.getPhoneNum(), "아빠");
+        Family existing = Family.builder().id(1).child(mockChild).parents(mockParents).build();
+        when(childRepository.findBySerialNum(childSn)).thenReturn(Optional.of(mockChild));
+        when(parentsRepository.findByPhoneNum(mockParents.getPhoneNum())).thenReturn(Optional.of(mockParents));
+        when(familyRepository.findByChildAndParents(mockChild, mockParents)).thenReturn(Optional.of(existing));
+
+        assertThat(userService.connectFamily(request)).isEqualTo(existing.getId());
+        verify(familyRepository, never()).save(any());
+        verifyNoInteractions(events);
     }
 
     @Test

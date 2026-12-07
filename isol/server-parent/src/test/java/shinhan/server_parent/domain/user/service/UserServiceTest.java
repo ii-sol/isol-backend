@@ -153,6 +153,16 @@ public class UserServiceTest {
     }
 
     @Test
+    void editsProfileWithoutChangingTheCurrentPhone() {
+        var update = new UserUpdateRequest(mockParents.getPhoneNum(), "이름변경", Date.valueOf("2000-02-29"), 2);
+        update.setSerialNum(parentsSn);
+        when(parentsRepository.findByPhoneNum(mockParents.getPhoneNum())).thenReturn(Optional.of(mockParents));
+        when(parentsRepository.save(mockParents)).thenReturn(mockParents);
+
+        assertThat(userService.updateUser(update).getName()).isEqualTo("이름변경");
+    }
+
+    @Test
     public void updateUser_WhenPhoneNumExists_ShouldThrowInternalError() {
         UserUpdateRequest updateRequest = new UserUpdateRequest(
             "010-1234-5678",

@@ -37,7 +37,7 @@ public class UserController {
 
         if (userInfo.getSn() == sn) {
             return success(userService.getParents(sn));
-        } else if (jwtService.isMyFamily(sn)) {
+        } else if (isLinkedChild(userInfo.getSn(), sn)) {
             return success(userService.getChild(sn));
         }
 
@@ -64,7 +64,7 @@ public class UserController {
     public ApiUtils.ApiResult disconnectFamily(@PathVariable("child-sn") long childSn, HttpServletResponse response) throws Exception {
         UserInfoResponse userInfo = jwtService.getUserInfo();
 
-        if (jwtService.isMyFamily(childSn)) {
+        if (isLinkedChild(userInfo.getSn(), childSn)) {
             userService.disconnectFamily(userInfo.getSn(), childSn);
 
             List<FamilyInfoResponse> myFamilyInfo = userService.getFamilyInfo(userInfo.getSn());
@@ -93,7 +93,7 @@ public class UserController {
     public ApiUtils.ApiResult getScore(@PathVariable("child-sn") long childSn, HttpServletResponse response) throws Exception {
         UserInfoResponse userInfo = jwtService.getUserInfo();
 
-        if (jwtService.isMyFamily(childSn)) {
+        if (isLinkedChild(userInfo.getSn(), childSn)) {
             return success(userService.getChild(childSn).getScore());
         }
 
@@ -103,7 +103,7 @@ public class UserController {
 
     @GetMapping("/users/child-manage/{child-sn}")
     public ApiUtils.ApiResult getChildManage(@PathVariable("child-sn") long childSn, HttpServletResponse response) throws Exception {
-        if (jwtService.isMyFamily(childSn)) {
+        if (isLinkedChild(jwtService.getUserInfo().getSn(), childSn)) {
             return success(userService.getChildManage(childSn));
         }
 
@@ -115,12 +115,16 @@ public class UserController {
     public ApiUtils.ApiResult updateChildManage(@Valid @RequestBody ChildManageUpdateRequest childManageUpdateRequest, HttpServletResponse response) throws Exception {
         UserInfoResponse userInfo = jwtService.getUserInfo();
 
-        if (jwtService.isMyFamily(childManageUpdateRequest.getChildSn())) {
+        if (isLinkedChild(userInfo.getSn(), childManageUpdateRequest.getChildSn())) {
             return success(userService.updateChildManage(childManageUpdateRequest));
         }
 
         response.setStatus(HttpStatus.BAD_REQUEST.value());
         return error("잘못된 사용자 요청입니다.", HttpStatus.BAD_REQUEST);
+    }
+
+    private boolean isLinkedChild(long parentSn, long childSn) {
+        return userService.getFamilyInfo(parentSn).stream().anyMatch(member -> member.getSn() == childSn);
     }
 
     @GetMapping("/users/my-family")

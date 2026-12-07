@@ -10,9 +10,7 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 public class ChildManageUpdateRequest {
 
-    @NotNull(message = "아이를 선택해주세요.")
-    @Min(value = 1000000000L, message = "고유번호 형식은 10자리 자연수입니다.")
-    @Max(value = 9999999999L, message = "고유번호 형식은 10자리 자연수입니다.")
+    @Positive(message = "아이를 선택해주세요.")
     private long childSn;
     @NotNull(message = "기준금리를 입력해주세요.")
     @DecimalMin(value = "0.0", message = "기준 금리는 0% 이상입니다.")

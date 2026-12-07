@@ -3,6 +3,7 @@ package shinhan.server_child.domain.user.service;
 import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import shinhan.server_common.domain.user.dto.*;
@@ -32,6 +33,7 @@ public class UserService {
     private final ParentsRepository parentsRepository;
     private final FamilyRepository familyRepository;
     private final ChildManageRepository childManageRepository;
+    private final ApplicationEventPublisher events;
 
     public ChildFindOneResponse getChild(long sn) {
         Child child = childRepository.findBySerialNum(sn)
@@ -51,7 +53,8 @@ public class UserService {
         Child child = childRepository.findBySerialNum(userUpdateRequest.getSerialNum())
             .orElseThrow(() -> new NoSuchElementException("사용자가 존재하지 않습니다."));
 
-        if (childRepository.findByPhoneNum(userUpdateRequest.getPhoneNum()).isEmpty()) {
+        if (childRepository.findByPhoneNum(userUpdateRequest.getPhoneNum())
+            .filter(existing -> existing.getSerialNum() != child.getSerialNum()).isEmpty()) {
             child.setPhoneNum(userUpdateRequest.getPhoneNum());
             child.setName(userUpdateRequest.getName());
             child.setBirthDate(userUpdateRequest.getBirthDate());
@@ -83,14 +86,20 @@ public class UserService {
         Parents parents = parentsRepository.findByPhoneNum(familySaveRequest.getPhoneNum())
             .orElseThrow(() -> new NoSuchElementException("부모 사용자가 존재하지 않습니다."));
 
+        var existingFamily = familyRepository.findByChildAndParents(child, parents);
+        if (existingFamily.isPresent()) return existingFamily.get().getId();
+
         Family family = familyRepository.save(Family.builder()
             .child(child)
             .parents(parents)
             .parentsAlias(familySaveRequest.getParentsAlias())
             .build());
+        events.publishEvent(new FamilyLinked(parents.getSerialNum(), child.getName()));
 
         return family.getId();
     }
+
+    record FamilyLinked(long parentId, String childName) {}
 
     public void disconnectFamily(long sn, long parentsSn) {
         Child child = childRepository.findBySerialNum(sn)

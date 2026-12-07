@@ -1,16 +1,16 @@
 package shinhan.server_common.domain.user.dto;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Past;
 import jakarta.validation.constraints.Pattern;
 import lombok.Getter;
-import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 
 import java.sql.Date;
 
-@RequiredArgsConstructor
 @Getter
 public class UserUpdateRequest {
 
@@ -27,4 +27,15 @@ public class UserUpdateRequest {
     private final Date birthDate;
     @NotNull(message = "프로필 번호를 입력해주세요.")
     private final int profileId;
+
+    @JsonCreator
+    public UserUpdateRequest(@JsonProperty("phoneNum") String phoneNum,
+                             @JsonProperty("name") String name,
+                             @JsonProperty("birthDate") Date birthDate,
+                             @JsonProperty("profileId") int profileId) {
+        this.phoneNum = phoneNum;
+        this.name = name;
+        this.birthDate = birthDate;
+        this.profileId = profileId;
+    }
 }

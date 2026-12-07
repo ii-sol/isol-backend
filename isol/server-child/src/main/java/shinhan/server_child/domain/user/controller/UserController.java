@@ -40,7 +40,7 @@ public class UserController {
 
         if (userInfo.getSn() == sn) {
             return success(userService.getChild(sn));
-        } else if (jwtService.isMyFamily(sn)) {
+        } else if (isLinkedParent(userInfo.getSn(), sn)) {
             return success(userService.getParents(sn));
         }
 
@@ -97,7 +97,7 @@ public class UserController {
     public ApiUtils.ApiResult disconnectFamily(@PathVariable("parents-sn") long parentsSn, HttpServletResponse response) throws Exception {
         UserInfoResponse userInfo = jwtService.getUserInfo();
 
-        if (jwtService.isMyFamily(parentsSn)) {
+        if (isLinkedParent(userInfo.getSn(), parentsSn)) {
             userService.disconnectFamily(userInfo.getSn(), parentsSn);
 
             List<FamilyInfoResponse> myFamilyInfo = userService.getFamilyInfo(userInfo.getSn());
@@ -120,6 +120,10 @@ public class UserController {
 
         response.setStatus(HttpStatus.BAD_REQUEST.value());
         return error("잘못된 사용자 요청입니다.", HttpStatus.BAD_REQUEST);
+    }
+
+    private boolean isLinkedParent(long childSn, long parentSn) {
+        return userService.getFamilyInfo(childSn).stream().anyMatch(member -> member.getSn() == parentSn);
     }
 
     @GetMapping("/users/contacts")
