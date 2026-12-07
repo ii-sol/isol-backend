@@ -195,10 +195,35 @@ async function regularAllowance(parentPage, childPage, parentContext, parentToke
   const plan = plans.find((item) => item.status === "ACTIVE");
   assert.ok(plan, "The plan must be active.");
   assert.equal(plan.amountWon, 4300);
-  await go(childPage, "child", `/allowance/regular/${plan.planId}`);
+  await go(childPage, "child", "/allowance/irregular");
+  await childPage.getByRole("link", { name: "회차별 지급 확인", exact: true }).click();
+  const card = childPage.getByRole("list", { name: "정기 용돈 약정 목록" }).getByRole("link", { name: /4,300원.*지급 일정 보기/ });
+  await card.waitFor();
+  assert.equal(await card.evaluate((element) => getComputedStyle(element).textDecorationLine), "none");
+  await evidence(childPage, "child-regular-plans");
+  await card.press("Enter");
+  await childPage.waitForURL(`**/allowance/regular/${plan.planId}`);
   await childPage.getByRole("heading", { name: "정기 용돈 회차", exact: true }).waitFor();
-  await childPage.getByText("받을 예정", { exact: true }).first().waitFor();
+  const nextAllowance = childPage.getByRole("region", { name: "다음에 받을 용돈" });
+  await nextAllowance.getByText("4,300원", { exact: true }).waitFor();
+  const dueDate = await nextAllowance.locator("time").getAttribute("datetime");
+  assert.match(await nextAllowance.locator("time").textContent(), /년 .*월 .*일/);
+  const upcoming = childPage.getByRole("list", { name: "지급 회차", exact: true });
+  await upcoming.getByText("받을 예정", { exact: true }).first().waitFor();
   await evidence(childPage, "child-regular-occurrences");
+  await upcoming.getByRole("link", { name: /달력 보기/ }).first().click();
+  await childPage.waitForURL((url) => url.pathname.endsWith("/activity/calendar")
+    && url.searchParams.get("date") === dueDate && url.searchParams.get("kind") === "allowance");
+  await childPage.getByRole("heading", { name: "돈 캘린더", exact: true }).waitFor();
+  await childPage.goBack();
+  await nextAllowance.getByText("4,300원", { exact: true }).waitFor();
+  await childPage.getByRole("link", { name: "입출금 내역", exact: true }).click();
+  await childPage.waitForURL("**/child/account/history");
+  await childPage.getByRole("heading", { name: "계좌 입출금 내역", exact: true }).waitFor();
+  await childPage.goBack();
+  await nextAllowance.getByText("4,300원", { exact: true }).waitFor();
+  await childPage.getByRole("link", { name: "정기 용돈 목록", exact: true }).click();
+  await card.waitFor();
   await go(parentPage, "parent", `/allowance/plans/${plan.planId}/occurrences`);
   await parentPage.getByRole("list", { name: "지급 회차 목록" }).waitFor();
   await evidence(parentPage, "parent-regular-occurrences");
@@ -449,6 +474,10 @@ async function main() {
     await button(parentPage, "해지하기").click();
     await button(parentPage, "해지 확인").click();
     await parentPage.getByText("등록된 정기 용돈이 없어요.", { exact: true }).waitFor();
+    await go(childPage, "child", `/allowance/regular/${planId}`);
+    await childPage.getByText("예정된 지급이 없어요.", { exact: true }).waitFor();
+    await childPage.getByRole("list", { name: "처리된 지급 회차" }).getByText("취소", { exact: true }).first().waitFor();
+    await evidence(childPage, "child-regular-cancelled");
     console.log("PASS regular allowance registration, both schedule views, change and cancellation");
 
     const loanId = await loanFlow(childPage, parentPage, child, parent, childToken, parentToken);
