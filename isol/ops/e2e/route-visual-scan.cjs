@@ -128,19 +128,22 @@ async function inventory({ role, page, routes, width, reports, issues, engineNam
           const back = page.getByRole("link", { name: "모의투자", exact: true });
           assert.equal(await back.getAttribute("href"), `/${role}/invest`);
         }
-        await page.locator(".isol-skeleton[aria-busy='true']").first().waitFor({ state: "hidden", timeout: 2700 })
+        const loaders = page.locator(".isol-skeleton:visible");
+        await page.waitForFunction(() => ![...document.querySelectorAll(".isol-skeleton")].some((item) =>
+          item.getClientRects().length && getComputedStyle(item).visibility !== "hidden"), null, { timeout: 5000 })
           .catch(() => {});
         await page.evaluate(() => document.fonts.ready);
+        skeletons = await loaders.count();
         if (artifacts) await page.screenshot({ path: join(artifacts, key + ".png"), fullPage: true, animations: "disabled" });
-        [viewportOverflow, skeletons, largestEmptyIllustration] = await page.evaluate(() => [
+        [viewportOverflow, largestEmptyIllustration] = await page.evaluate(() => [
           document.documentElement.scrollWidth - innerWidth,
-          document.querySelectorAll(".isol-skeleton[aria-busy='true']").length,
           Math.max(0, ...Array.from(document.querySelectorAll("img[src*='/empty-']"), (image) => {
             const { width, height } = image.getBoundingClientRect();
             return Math.max(width, height);
           })),
         ]);
         assert.ok(viewportOverflow <= 1, `Document overflows by ${viewportOverflow}px`);
+        assert.equal(skeletons, 0, "The screen was still showing a loading placeholder.");
         assert.ok(largestEmptyIllustration <= 100, `Empty illustration exceeds 100px: ${largestEmptyIllustration}px`);
         assert.ok([...apiErrors].every((entry) => !entry.includes("/proposal/invest/history/")), "Archived proposal list request failed");
         assert.deepEqual(pageErrors, []);

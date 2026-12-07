@@ -16,7 +16,9 @@ const buttons = (page, name) => page.getByRole('button', { name, exact: true });
 async function api(request, role, path, { bearer, ...options } = {}) {
   const headers = bearer ? { Authorization: bearer.startsWith('Bearer ') ? bearer : 'Bearer ' + bearer } : {};
   const response = await request.fetch(origin + '/api/' + role + path, { ...options, headers });
-  const body = await response.json();
+  const body = await response.json().catch(() => {
+    throw new Error(role + ' ' + path + ' returned HTTP ' + response.status() + ' without a JSON response');
+  });
   assert.ok(response.ok() && body.success, role + ' ' + path + ' returned ' + response.status() + ' ' + JSON.stringify(body.error));
   return { data: body.response, headers: response.headers() };
 }
@@ -105,7 +107,14 @@ async function verify(engine, browserType, width) {
     await login(parentPage, 'parent', guardian);
     await title(childPage, '미션 요청하기', 'child');
     await title(parentPage, '홈', 'parent');
-    await childPage.getByLabel('미션 내용').fill('심부름 하기');
+    await buttons(childPage, '추천 미션').click();
+    const childSuggestions = childPage.getByRole('dialog', { name: '추천 미션' });
+    await buttons(childSuggestions, '공부하기').click();
+    await buttons(childSuggestions, '책 읽기').waitFor();
+    await buttons(childSuggestions, '집안일 돕기').click();
+    await save(childPage, 'child', 'mission-suggestions', width, engine);
+    await buttons(childSuggestions, '심부름 하기').click();
+    assert.equal(await childPage.getByLabel('미션 내용').inputValue(), '심부름 하기');
     await buttons(childPage, '취소').click();
     const draftCancel = childPage.getByRole('dialog', { name: '미션 작성을 취소할까요?' });
     await buttons(draftCancel, '계속 작성').click();
@@ -113,10 +122,21 @@ async function verify(engine, browserType, width) {
     await chooseNoDeadline(childPage);
     await buttons(childPage, '다음').click();
     await title(childPage, '미션 보상 입력', 'child');
+    const reward = childPage.getByLabel('보상 금액');
     await buttons(childPage, '00').click();
     assert.equal(await buttons(childPage, '다음').isDisabled(), true);
-    for (const digit of ['5', '00', '00']) await buttons(childPage, digit).click();
-    await childPage.getByText('50,000 원', { exact: true }).waitFor();
+    await reward.fill('5000');
+    assert.equal(await reward.inputValue(), '5,000');
+    await buttons(childPage, '마지막 숫자 지우기').click();
+    assert.equal(await reward.inputValue(), '500');
+    await buttons(childPage, '00').click();
+    assert.equal(await reward.inputValue(), '50,000');
+    const keypad = await childPage.getByRole('group', { name: '숫자 키패드' }).boundingBox();
+    assert.ok(keypad && keypad.width <= 440, 'The keypad stays grouped on desktop');
+    await save(childPage, 'child', 'mission-reward', width, engine);
+    await buttons(childPage, '뒤로 가기').click();
+    await buttons(childPage, '다음').click();
+    assert.equal(await reward.inputValue(), '50,000');
     await buttons(childPage, '다음').click();
     await title(childPage, '미션을 요청할 보호자', 'child');
     await childPage.getByText('연결된 보호자가 없어요.', { exact: false }).waitFor();
@@ -181,17 +201,27 @@ async function verify(engine, browserType, width) {
 
     // Reverse the roles, then confirm a rejected request remains in both histories.
     await parentPage.goto(origin + '/parent/mission/create');
+    await parentPage.getByRole('heading', { name: child.name, exact: true }).waitFor();
+    await buttons(parentPage, '추천 미션').click();
+    const parentSuggestions = parentPage.getByRole('dialog', { name: '추천 미션' });
+    await buttons(parentSuggestions, '공부하기').click();
+    await buttons(parentSuggestions, '책 읽기').click();
+    assert.equal(await parentPage.getByLabel('미션', { exact: true }).inputValue(), '책 읽기');
     await parentPage.getByLabel('미션', { exact: true }).fill('책 정리하기');
     const price = parentPage.getByLabel('금액', { exact: true });
     await price.fill('20000');
     assert.equal(await price.inputValue(), '20,000');
     await chooseNoDeadline(parentPage);
+    assert.ok(await buttons(parentPage, '요청하기').evaluate((button) => parseFloat(getComputedStyle(button).fontSize)) >= 15);
+    await save(parentPage, 'parent', 'mission-create', width, engine);
     const sent = parentPage.waitForResponse((r) => r.url().endsWith('/api/parent/missions') && r.request().method() === 'POST');
     await buttons(parentPage, '요청하기').click();
     const incoming = (await (await sent).json()).response;
     assert.equal(incoming?.status, 2);
     assert.equal(incoming.price, 20000);
-    await parentPage.goto(origin + '/parent/mission');
+    await title(parentPage, '미션 전송 완료', 'parent');
+    await parentPage.getByRole('heading', { name: child.name + '님에게 미션을 보냈어요' }).waitFor();
+    await buttons(parentPage, '미션 관리로').click();
     const sentMissions = parentPage.getByRole('region', { name: '보낸 미션' });
     await sentMissions.getByRole('link', { name: '책 정리하기 상세' }).click();
     await parentPage.getByText('자녀 응답 대기', { exact: true }).waitFor();
@@ -249,4 +279,4 @@ async function verify(engine, browserType, width) {
   for (const [type, engine, width] of [['chromium', chromium, 320], ['webkit', webkit, 1440]]) {
     await verify(type, engine, width);
   }
-})().catch((error) => { console.error(error.message); process.exitCode = 1; });
+})().catch((error) => { console.error(error); process.exitCode = 1; });

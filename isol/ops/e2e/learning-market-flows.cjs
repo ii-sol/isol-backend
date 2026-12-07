@@ -137,6 +137,12 @@ async function goals(childPage, parentPage, child, guardian) {
   await heading(childPage, "검증용 저축 목표").waitFor();
   await go(parentPage, "parent", "/education/goals");
   await heading(parentPage, "검증용 저축 목표").waitFor();
+  for (const [page, name] of [[childPage, "목표 달성도"], [parentPage, "검증용 저축 목표 진행률"]]) {
+    const progress = page.getByRole("progressbar", { name });
+    assert.deepEqual(await progress.evaluate(({ value, max }) => [value, max]), [12000, 60000]);
+    await getText(page, "12,000원");
+    await getText(page, "목표 60,000원");
+  }
   assert.equal(await parentPage.getByText("다음 주까지 기다려요.", { exact: true }).count(), 0);
   await evidence(parentPage, "parent-shared-goal");
   await evidence(childPage, "child-goal");
@@ -329,6 +335,20 @@ async function market(childPage, parentPage, child, guardian) {
   assert.equal(final.positions.some((position) => position.instrumentId === symbols[0].id), false);
   const guardianAccount = (await accountView(guardian.token, "parent", child.id)).data;
   assert.equal(guardianAccount.orders.length, final.orders.length);
+  for (const [page, role] of [[childPage, "child"], [parentPage, "parent"]]) {
+    await go(page, role, "/invest?view=account");
+    const holding = page.getByRole("link", { name: symbols[1].name + " 시세 보기", exact: true });
+    await holding.waitFor();
+    const bounds = await holding.boundingBox();
+    assert.ok(bounds && bounds.height >= 44);
+    await evidence(page, role + "-investment-holdings");
+    await holding.click();
+    await heading(page, symbols[1].name).waitFor();
+    const query = new URL(page.url()).searchParams;
+    assert.equal(query.get("view"), "market");
+    assert.equal(query.get("instrument"), symbols[1].id);
+    if (role === "parent") assert.equal(query.get("childId"), String(child.id));
+  }
   await go(parentPage, "parent", "/invest?view=activity");
   await parentPage.getByText(/1Q K200액티브/).first().waitFor();
   await go(childPage, "child", "/invest?view=activity");

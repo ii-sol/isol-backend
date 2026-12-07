@@ -128,8 +128,16 @@ async function verifyRefresh(context, page, role, person) {
 
 async function connect(child, parentPerson) {
   await button(child, "보호자 추가").click();
-  await child.getByPlaceholder("연락처로 검색해봐요").fill(parentPerson.phone);
-  await child.getByRole("button", { name: new RegExp(parentPerson.updatedName) }).click();
+  const search = child.getByRole("textbox", { name: "보호자 연락처 검색" });
+  await search.fill(parentPerson.phone);
+  const candidate = button(child, parentPerson.updatedName + " 전화번호 끝 " + parentPerson.phone.slice(-4));
+  await candidate.click();
+  assert.equal(await candidate.getAttribute("aria-pressed"), "true");
+  await checkViewport(child, child.viewportSize().width, "child-guardian-search");
+  await search.fill("");
+  assert.equal(await button(child, "다음").isDisabled(), true);
+  await search.fill(parentPerson.phone);
+  await candidate.click();
   await button(child, "다음").click();
   await child.getByPlaceholder("부모님을 뭐라고 부를까요?").fill("우리엄마");
   const connected = child.waitForResponse((res) => res.url().endsWith("/users") && res.request().method() === "POST");

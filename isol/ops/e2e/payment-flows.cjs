@@ -93,6 +93,37 @@ async function openRequestFromInbox(page, message, destination) {
   await page.waitForURL((url) => url.pathname === "/parent" + destination && url.searchParams.has("childId"));
 }
 
+async function openGuardianCalendar(page, link, date, kind) {
+  await link.waitFor();
+  assert.equal(await link.evaluate((node) => getComputedStyle(node).textDecorationLine), "none");
+  assert.ok((await link.boundingBox()).height >= 44);
+  await link.press("Enter");
+  await page.waitForURL((url) => url.pathname === "/parent/activity/calendar"
+    && url.searchParams.get("date") === date && url.searchParams.get("kind") === kind && url.searchParams.has("childId"));
+  await page.getByRole("heading", { name: /의 돈 캘린더/ }).waitFor();
+  await page.goBack();
+}
+
+async function guardianPaymentHistory(page, childName) {
+  await go(page, "parent", "/allowance");
+  await page.getByRole("link", { name: "용돈 지급 기록", exact: true }).click();
+  await page.getByRole("heading", { name: childName + "의 용돈 지급 기록", exact: true }).waitFor();
+  const rows = page.getByRole("list", { name: "용돈 지급 목록" });
+  await rows.getByText("3,300원", { exact: true }).waitFor();
+  assert.match(await rows.locator("time").first().textContent(), /년 .*월 .*일/);
+  await button(page, "정기 용돈").click();
+  await rows.getByText("약정 기록", { exact: true }).first().waitFor();
+  await rows.getByRole("link", { name: "지급 회차", exact: true }).first().click();
+  await page.getByRole("list", { name: "지급 회차 목록" }).waitFor();
+  await page.route("**/api/parent/allowance/history?*", (route) => route.fulfill({ status: 503, json: { success: false } }), { times: 1 });
+  await go(page, "parent", "/allowance/history");
+  await page.getByRole("alert").filter({ hasText: "용돈 지급 기록을 불러오지 못했어요." }).waitFor();
+  await button(page, "다시 조회").click();
+  await button(page, "일시 용돈").click();
+  await rows.getByText("3,300원", { exact: true }).waitFor();
+  await evidence(page, "guardian-allowance-records");
+}
+
 async function archivedProposal(childPage, parentPage, childId, parentId) {
   const proposalId = Number(sql(`
     INSERT INTO isol_invest.invest_proposal
@@ -225,7 +256,12 @@ async function regularAllowance(parentPage, childPage, parentContext, parentToke
   await childPage.getByRole("link", { name: "정기 용돈 목록", exact: true }).click();
   await card.waitFor();
   await go(parentPage, "parent", `/allowance/plans/${plan.planId}/occurrences`);
-  await parentPage.getByRole("list", { name: "지급 회차 목록" }).waitFor();
+  const guardianSchedule = parentPage.getByRole("list", { name: "지급 회차 목록" });
+  const guardianNext = parentPage.getByRole("region", { name: "다음에 줄 용돈", exact: true });
+  await guardianNext.getByText("4,300원", { exact: true }).waitFor();
+  const guardianDue = await guardianNext.locator("time").getAttribute("datetime");
+  await openGuardianCalendar(parentPage, guardianSchedule.getByRole("link", { name: /달력 보기$/ }).first(), guardianDue, "allowance");
+  await guardianNext.getByText("4,300원", { exact: true }).waitFor();
   await evidence(parentPage, "parent-regular-occurrences");
   return plan.planId;
 }
@@ -313,9 +349,18 @@ async function loanFlow(childPage, parentPage, child, parent, childToken, parent
   await parentPage.getByText("지급 완료", { exact: true }).waitFor();
   assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance + 12000);
   assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance - 12000);
+  const guardianInstallments = parentPage.getByRole("list", { name: "상환 회차" });
+  const firstDue = await guardianInstallments.locator("time").first().getAttribute("datetime");
+  await openGuardianCalendar(parentPage, guardianInstallments.getByRole("link", { name: /달력 보기$/ }).first(), firstDue, "loan");
+  await guardianInstallments.getByText("납부 예정", { exact: true }).first().waitFor();
   await evidence(parentPage, "parent-loan-funded");
 
   await go(childPage, "child", `/loan/detail/${loan.id}`);
+  const schedule = childPage.getByRole("region", { name: "상환 일정", exact: true });
+  await schedule.getByRole("link", { name: /달력 보기$/ }).first().click();
+  await childPage.waitForURL((url) => url.pathname === "/child/activity/calendar"
+    && url.searchParams.get("date") === firstDue && url.searchParams.get("kind") === "repayment");
+  await childPage.goBack();
   await button(childPage, "남은 금액 전부 입력").click();
   const amountField = childPage.getByLabel("납부할 금액 (원)", { exact: true });
   const paid = Number((await amountField.inputValue()).replaceAll(",", ""));
@@ -329,6 +374,8 @@ async function loanFlow(childPage, parentPage, child, parent, childToken, parent
   await childPage.reload();
   await childPage.getByText("납부한 금액", { exact: true }).waitFor();
   await evidence(childPage, "child-loan-repayment-receipt");
+  await childPage.getByRole("link", { name: "상환 일정 확인", exact: true }).click();
+  await schedule.waitFor();
   assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance + 12000 - paid);
   assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance - 12000 + paid);
   const { value: summary } = await request(parent, "parent", `/v2/loans/${loan.id}`, { token: parentToken });
@@ -499,6 +546,8 @@ async function main() {
     await evidence(childPage, "child-account-rules-zero");
     console.log("PASS child account terms, including explicit zero values");
 
+    await guardianPaymentHistory(parentPage, childFixture.name);
+
     for (const [page, role, routes] of [[childPage, "child", [
       ["/allowance/irregular", "용돈 조르기"],
       ["/allowance/irregular/history", "용돈 요청 내역"],
@@ -509,7 +558,7 @@ async function main() {
       ["/loan/credit", "신뢰도 산출 방법"],
     ]], [parentPage, "parent", [
       ["/allowance", childFixture.name + "의 용돈 관리"],
-      ["/allowance/history", "용돈 내역"],
+      ["/allowance/history", childFixture.name + "의 용돈 지급 기록"],
       ["/loan/main", childFixture.name + "의 대출 관리"],
       ["/loan/history", "빌려준 기록"],
       ["/loan/credit", "신뢰도 산출 방법"],
