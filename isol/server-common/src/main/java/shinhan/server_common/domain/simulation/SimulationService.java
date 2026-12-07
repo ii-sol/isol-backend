@@ -21,6 +21,8 @@ import shinhan.server_common.domain.simulation.SimulationLedger.PositionRow;
 import shinhan.server_common.domain.simulation.SimulationLedger.PreviewRow;
 import shinhan.server_common.domain.simulation.market.MeritzMarketData;
 import shinhan.server_common.domain.simulation.market.MarketData;
+import shinhan.server_common.notification.service.RequestNotice;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 import static shinhan.server_common.domain.simulation.SimulationModels.*;
 
@@ -36,17 +38,21 @@ class SimulationService {
     private final SimulationLedger ledger;
     private final SimulationAccess access;
     private final MarketData market;
+    private final RequestNotificationWriter notifications;
     private final Clock clock;
 
     @Autowired
-    SimulationService(SimulationLedger ledger, SimulationAccess access, MarketData market) {
-        this(ledger, access, market, Clock.systemUTC());
+    SimulationService(SimulationLedger ledger, SimulationAccess access, MarketData market,
+                      RequestNotificationWriter notifications) {
+        this(ledger, access, market, notifications, Clock.systemUTC());
     }
 
-    SimulationService(SimulationLedger ledger, SimulationAccess access, MarketData market, Clock clock) {
+    SimulationService(SimulationLedger ledger, SimulationAccess access, MarketData market,
+                      RequestNotificationWriter notifications, Clock clock) {
         this.ledger = ledger;
         this.access = access;
         this.market = market;
+        this.notifications = notifications;
         this.clock = clock;
     }
 
@@ -182,6 +188,10 @@ class SimulationService {
             ledger.saveOrder(order);
             Order result = order.view(child, now);
             ledger.remember(child, child, ORDER_OP, request, fingerprint, result);
+            if (row.approvalRequired()) {
+                notifications.afterCommit(new RequestNotice(RequestNotice.Type.INVESTMENT_ORDER, order.id(), child,
+                        parentId, RequestNotice.seoulTime(now)));
+            }
             return result;
         });
     }

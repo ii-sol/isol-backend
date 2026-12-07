@@ -16,6 +16,8 @@ import java.util.Optional;
 
 public interface LoanRepository extends JpaRepository<Loan, Long> {
 
+    List<Loan> findByParentIdAndChildIdInAndStatus(long parentId, List<Long> childIds, int status);
+
     @Query("SELECT new shinhan.server_common.domain.loan.dto.LoanDto(" +
             "l.id, l.dueDate, l.createDate, l.period, l.childId, l.parentId, l.interestRate, " +
             "l.amount, l.balance, l.status, l.title, l.message) " +

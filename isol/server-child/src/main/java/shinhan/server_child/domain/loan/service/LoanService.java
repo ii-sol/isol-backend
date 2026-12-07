@@ -13,6 +13,8 @@ import shinhan.server_common.domain.loan.service.LoanTerms;
 import shinhan.server_common.global.exception.AuthException;
 import shinhan.server_common.global.security.JwtService;
 import shinhan.server_common.global.security.dto.UserInfoResponse;
+import shinhan.server_common.notification.service.RequestNotice;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 import java.util.List;
 
@@ -24,13 +26,15 @@ public class LoanService {
     private final UserService userService;
     private final JwtService jwtService;
     private final LoanServicingWorkflow servicing;
+    private final RequestNotificationWriter notifications;
 
     public LoanService(LoanRepository loanRepository, UserService userService,
-                       JwtService jwtService, LoanServicingWorkflow servicing) {
+                       JwtService jwtService, LoanServicingWorkflow servicing, RequestNotificationWriter notifications) {
         this.loanRepository = loanRepository;
         this.userService = userService;
         this.jwtService = jwtService;
         this.servicing = servicing;
+        this.notifications = notifications;
     }
 
     public List<LoanDto> getLoanByChildId(Long childId) {
@@ -61,8 +65,9 @@ public class LoanService {
         loanDto.setInterestRate(interestRate);
 
         loanDto.setStatus(1);
-        Loan loan = new Loan(loanDto);
-        loanRepository.save(loan);
+        Loan loan = loanRepository.save(new Loan(loanDto));
+        notifications.afterCommit(new RequestNotice(RequestNotice.Type.LOAN_REQUEST, Integer.toString(loan.getId()),
+                childId, parentId, RequestNotice.seoulTime(loan.getCreateDate().toInstant())));
     }
 
     public LoanDto findOne(long actor, int loanId) {

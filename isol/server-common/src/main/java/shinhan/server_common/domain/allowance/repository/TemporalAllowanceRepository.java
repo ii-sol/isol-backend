@@ -27,6 +27,9 @@ public interface TemporalAllowanceRepository extends JpaRepository<TemporalAllow
 
     List<TemporalAllowance> findTop50ByStatusOrderByIdAsc(int status);
 
+    List<TemporalAllowance> findByParentsSerialNumberAndChildSerialNumberInAndStatusIn(
+            long parentId, List<Long> childIds, List<Integer> statuses);
+
     List<TemporalAllowance> findByChildSerialNumberAndStatus(Long userSerialNumber, Integer status);
 
     @Query("SELECT t FROM TemporalAllowance t " +

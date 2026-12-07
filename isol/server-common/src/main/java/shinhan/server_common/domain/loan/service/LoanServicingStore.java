@@ -16,6 +16,7 @@ import org.springframework.stereotype.Repository;
 import shinhan.server_common.domain.account.service.LoanAccountPayments.Receipt;
 import shinhan.server_common.domain.loan.service.LoanServicingView.RepaymentStatus;
 import shinhan.server_common.domain.loan.service.LoanServicingView.Status;
+import shinhan.server_common.notification.service.RequestNotice;
 
 @Repository
 class LoanServicingStore {
@@ -58,6 +59,16 @@ class LoanServicingStore {
 
     Optional<Contract> find(int loanId, boolean lock) {
         return jdbc.query(lock ? CONTRACT + " FOR UPDATE" : CONTRACT, CONTRACT_ROW, loanId).stream().findFirst();
+    }
+
+    List<RequestNotice> pendingFunding(long guardian) {
+        return jdbc.query("""
+                SELECT servicing.loan_id, servicing.child_id, request.create_date FROM loan_servicing servicing
+                JOIN loan request ON request.id = servicing.loan_id
+                WHERE servicing.parent_id = ? AND servicing.status IN ('APPROVED', 'FUNDING')
+                """, (row, index) -> new RequestNotice(RequestNotice.Type.LOAN_REQUEST, row.getString("loan_id"),
+                row.getLong("child_id"), guardian, RequestNotice.seoulTime(row.getTimestamp("create_date").toInstant())),
+                guardian);
     }
 
     int completedCount(long childId) {

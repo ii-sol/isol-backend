@@ -27,6 +27,7 @@ import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.simulation.market.MeritzMarketData;
 import shinhan.server_common.global.security.JwtService;
 import shinhan.server_common.global.security.dto.UserInfoResponse;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -64,7 +65,8 @@ class SimulationServiceTest {
         access = mock(SimulationAccess.class);
         market = mock(MeritzMarketData.class);
         clock = new MutableClock();
-        service = new SimulationService(new SimulationLedger(db, new ObjectMapper()), access, market, clock);
+        service = new SimulationService(new SimulationLedger(db, new ObjectMapper()), access, market,
+                mock(RequestNotificationWriter.class), clock);
         when(market.instrument(SPY)).thenReturn(
                 new MeritzMarketData.Instrument(SPY, "US", "AX", "SPY", "SPDR S&P 500 ETF", "USD", "ETF", null));
         when(market.usdRate()).thenReturn(new MeritzMarketData.FxRate(new BigDecimal("1400"), LocalDate.of(2026, 12, 7)));

@@ -15,6 +15,8 @@ import shinhan.server_common.domain.allowance.entity.TemporalAllowance;
 import shinhan.server_common.domain.allowance.repository.TemporalAllowanceRepository;
 import shinhan.server_common.domain.user.service.FamilyAccess;
 import shinhan.server_common.global.exception.CustomException;
+import shinhan.server_common.notification.service.RequestNotice;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 @Service
 public class TemporalAllowanceWorkflow {
@@ -31,29 +33,38 @@ public class TemporalAllowanceWorkflow {
     private final FamilyAccess access;
     private final AccountPayments accounts;
     private final AllowanceRequestKeys requestKeys;
+    private final RequestNotificationWriter notifications;
     private final TransactionTemplate transactions;
 
     public TemporalAllowanceWorkflow(TemporalAllowanceRepository requests, FamilyAccess access, AccountPayments accounts,
-            AllowanceRequestKeys requestKeys,
+            AllowanceRequestKeys requestKeys, RequestNotificationWriter notifications,
             @Qualifier("allowanceTransactionManager") PlatformTransactionManager manager) {
         this.requests = requests;
         this.access = access;
         this.accounts = accounts;
         this.requestKeys = requestKeys;
+        this.notifications = notifications;
         this.transactions = new TransactionTemplate(manager);
     }
 
     public Result request(long childId, long parentId, String message, Integer amountWon) {
-        return view(requests.save(draft(childId, parentId, message, amountWon)));
+        return view(saveNewRequest(draft(childId, parentId, message, amountWon)));
     }
 
     public Result requestOnce(long childId, long parentId, String message, Integer amountWon, String key) {
         TemporalAllowance row = draft(childId, parentId, message, amountWon);
         String payload = parentId + ":" + amountWon + ":" + row.getContent();
         return transactions.execute(transaction -> {
-            int id = requestKeys.once(childId, key, payload, () -> requests.save(row).getId());
+            int id = requestKeys.once(childId, key, payload, () -> saveNewRequest(row).getId());
             return view(requests.findById(id).orElseThrow(TemporalAllowanceWorkflow::missing));
         });
+    }
+
+    private TemporalAllowance saveNewRequest(TemporalAllowance draft) {
+        TemporalAllowance row = requests.save(draft);
+        notifications.afterCommit(new RequestNotice(RequestNotice.Type.ALLOWANCE_REQUEST, row.getId().toString(),
+                row.getChildSerialNumber(), row.getParentsSerialNumber(), row.getCreateDate()));
+        return row;
     }
 
     private TemporalAllowance draft(long childId, long parentId, String message, Integer amountWon) {

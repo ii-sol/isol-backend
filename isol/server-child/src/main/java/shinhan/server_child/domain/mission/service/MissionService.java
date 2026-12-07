@@ -13,6 +13,8 @@ import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
 import shinhan.server_common.domain.user.service.FamilyAccess;
+import shinhan.server_common.notification.service.RequestNotice;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
@@ -28,6 +30,7 @@ public class MissionService {
 
     private final MissionRepository missionRepository;
     private final FamilyAccess access;
+    private final RequestNotificationWriter notifications;
 
     public MissionFindOneResponse getMission(long actor, int id) {
         access.requireChild(actor);
@@ -84,7 +87,9 @@ public class MissionService {
                 .status(1)
                 .build();
 
-        return missionRepository.save(mission).convertToMissionFindOneResponse();
+        Mission saved = missionRepository.save(mission);
+        notifyGuardian(saved, RequestNotice.Type.MISSION_REQUEST);
+        return saved.convertToMissionFindOneResponse();
     }
 
     public MissionFindOneResponse updateMission(long actor, MissionAnswerSaveRequest missionAnswerSaveRequest)
@@ -102,7 +107,9 @@ public class MissionService {
                 return missionRepository.save(mission).convertToMissionFindOneResponse();
             } else if (mission.getStatus() == 3) {
                 mission.setStatus(6);
-                return missionRepository.save(mission).convertToMissionFindOneResponse();
+                Mission saved = missionRepository.save(mission);
+                notifyGuardian(saved, RequestNotice.Type.MISSION_COMPLETION);
+                return saved.convertToMissionFindOneResponse();
             }
         } else if (mission.getStatus() == 2 || mission.getStatus() == 3) {
             mission.setStatus(5);
@@ -110,6 +117,11 @@ public class MissionService {
         }
 
         throw new BadRequestException("잘못된 사용자 요청입니다.");
+    }
+
+    private void notifyGuardian(Mission mission, RequestNotice.Type type) {
+        notifications.afterCommit(new RequestNotice(type, Integer.toString(mission.getId()),
+                mission.getChildSn(), mission.getParentsSn(), RequestNotice.now()));
     }
 
     private static NoSuchElementException missing() {

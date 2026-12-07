@@ -4,7 +4,6 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import shinhan.server_common.notification.dto.NotificationFindAllResponse;
 import shinhan.server_common.notification.entity.Notification;
 import shinhan.server_common.notification.mongo.NotificationRepository;
 
@@ -12,7 +11,6 @@ import java.io.IOException;
 
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -69,24 +67,4 @@ public class SSEUtils {
         return notification;
 
     }
-
-    //알람 전체 조회
-    public List<NotificationFindAllResponse> findAllNotifications(Long receiverSerialNumber) {
-        return notificationRepository.findAllByReceiverSerialNumber(receiverSerialNumber)
-                .stream().map(notification -> {
-                    return NotificationFindAllResponse.from(notification);
-                })
-                .toList();
-    }
-
-    //알람 개별 삭제
-    public void deleteNotification(String notificationSerialNumber, long receiverSerialNumber) {
-        notificationRepository.deleteByNotificationSerialNumberAndReceiverSerialNumber(notificationSerialNumber, receiverSerialNumber);
-    }
-
-    //알람 전체 삭제
-    public void deleteAllNotifications(Long receiverSerialNumber){
-        notificationRepository.deleteByReceiverSerialNumber(receiverSerialNumber);
-    }
-
 }

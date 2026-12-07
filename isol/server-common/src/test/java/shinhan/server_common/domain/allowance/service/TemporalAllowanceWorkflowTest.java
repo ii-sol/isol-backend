@@ -34,6 +34,8 @@ import shinhan.server_common.domain.allowance.repository.TemporalAllowanceReposi
 import shinhan.server_common.domain.user.service.FamilyAccess;
 import shinhan.server_common.global.exception.CustomException;
 import shinhan.server_common.global.exception.ErrorCode;
+import shinhan.server_common.notification.service.RequestNotice;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 @SpringJUnitConfig(TemporalAllowanceWorkflowTest.Database.class)
 class TemporalAllowanceWorkflowTest {
@@ -46,6 +48,7 @@ class TemporalAllowanceWorkflowTest {
     @Autowired JpaTransactionManager allowanceTransactionManager;
     @MockBean FamilyAccess families;
     @MockBean AccountPayments accounts;
+    @MockBean RequestNotificationWriter notifications;
 
     @BeforeEach
     void authorizedFamily() {
@@ -57,6 +60,9 @@ class TemporalAllowanceWorkflowTest {
         var one = CompletableFuture.supplyAsync(() -> workflow.requestOnce(CHILD, PARENT, "책", 1200, "same-key"));
         var two = CompletableFuture.supplyAsync(() -> workflow.requestOnce(CHILD, PARENT, "책", 1200, "same-key"));
         assertThat(one.join().id()).isEqualTo(two.join().id());
+        verify(notifications, times(1)).afterCommit(argThat(notice -> notice.type() == RequestNotice.Type.ALLOWANCE_REQUEST
+                && notice.childId() == CHILD && notice.guardianId() == PARENT
+                && notice.targetId().equals(Integer.toString(one.join().id()))));
         assertThat(new JdbcTemplate(dataSource).queryForObject(
                 "SELECT COUNT(*) FROM temporal_allowance WHERE content = '책'", Integer.class)).isEqualTo(1);
         assertThatThrownBy(() -> workflow.requestOnce(CHILD, PARENT, "다른 책", 1200, "same-key"))

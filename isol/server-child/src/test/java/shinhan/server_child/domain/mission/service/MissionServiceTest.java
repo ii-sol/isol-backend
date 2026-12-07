@@ -27,6 +27,7 @@ import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
 import shinhan.server_common.domain.user.service.FamilyAccess;
+import shinhan.server_common.notification.service.RequestNotificationWriter;
 
 @ExtendWith(MockitoExtension.class)
 class MissionServiceTest {
@@ -36,6 +37,8 @@ class MissionServiceTest {
 
     @Mock
     private FamilyAccess access;
+    @Mock
+    private RequestNotificationWriter notifications;
 
     @InjectMocks
     private MissionService missionService;

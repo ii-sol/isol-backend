@@ -18,6 +18,8 @@ public interface MissionRepository extends JpaRepository<Mission, Integer> {
     @Query("SELECT m FROM Mission m WHERE m.id = :id")
     Optional<Mission> findLockedById(@Param("id") int id);
 
+    List<Mission> findByParentsSnAndChildSnInAndStatusIn(long parentId, List<Long> childIds, List<Integer> statuses);
+
     @Query("SELECT m " +
             "FROM Mission m " +
             "WHERE 1 = 1 " +

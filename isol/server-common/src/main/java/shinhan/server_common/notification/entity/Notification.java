@@ -27,6 +27,11 @@ public class Notification {
     int functionCode; // 기능
 
     LocalDateTime createDate;
+    Long childId;
+    String targetType;
+    String targetId;
+    LocalDateTime readAt;
+    boolean dismissed;
 
     @Builder
     public Notification(String message, int functionCode, Long receiverSerialNumber, String sender, LocalDateTime createDate) {

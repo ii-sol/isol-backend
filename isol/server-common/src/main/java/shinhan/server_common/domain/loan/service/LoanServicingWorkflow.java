@@ -38,6 +38,7 @@ import shinhan.server_common.domain.loan.service.LoanServicingView.RepaymentStat
 import shinhan.server_common.domain.loan.service.LoanServicingView.Status;
 import shinhan.server_common.domain.user.repository.ChildManageRepository;
 import shinhan.server_common.domain.user.service.FamilyAccess;
+import shinhan.server_common.notification.service.RequestNotice;
 
 @Service
 public class LoanServicingWorkflow {
@@ -96,6 +97,11 @@ public class LoanServicingWorkflow {
         LoanDto loan = loan(loanId);
         requireViewer(actor, loan);
         return detail(actor, loan);
+    }
+
+    public List<RequestNotice> pendingFundingNotices(long guardian, List<Long> children) {
+        if (!enabled || children.isEmpty()) return List.of();
+        return store.pendingFunding(guardian).stream().filter(notice -> children.contains(notice.childId())).toList();
     }
 
     public int completedCount(long childId) {

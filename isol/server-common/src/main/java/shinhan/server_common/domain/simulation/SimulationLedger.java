@@ -9,6 +9,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -21,6 +23,7 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import shinhan.server_common.notification.service.RequestNotice;
 
 import static shinhan.server_common.domain.simulation.SimulationModels.*;
 
@@ -53,6 +56,20 @@ class SimulationLedger {
             }
             return work.get();
         });
+    }
+
+    List<RequestNotice> pendingNotices(long guardian, List<Long> children, Instant now) {
+        String subjects = String.join(",", Collections.nCopies(children.size(), "?"));
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(guardian);
+        parameters.add(OrderRow.approvalCutoff(now).toEpochMilli());
+        parameters.addAll(children);
+        return jdbc.query("""
+                SELECT id, child_id, created_at FROM simulation_order
+                WHERE parent_id = ? AND status = 'AWAITING_APPROVAL' AND created_at > ? AND child_id IN (%s)
+                """.formatted(subjects), (result, index) -> new RequestNotice(RequestNotice.Type.INVESTMENT_ORDER,
+                result.getString("id"), result.getLong("child_id"), guardian,
+                RequestNotice.seoulTime(Instant.ofEpochMilli(result.getLong("created_at")))), parameters.toArray());
     }
 
     private void initialize(long childId, Instant now) {

@@ -1,7 +1,10 @@
 package shinhan.server_common.global.config.db;
 
+import com.mongodb.ConnectionString;
+import com.mongodb.MongoClientSettings;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
+import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,7 +26,12 @@ public class NotificationMongoConfig {
     @Bean
     @Primary
     public MongoClient mongoClient() {
-        return MongoClients.create(mongoUri);
+        return MongoClients.create(MongoClientSettings.builder()
+                .applyConnectionString(new ConnectionString(mongoUri))
+                .applyToClusterSettings(settings -> settings.serverSelectionTimeout(1500, TimeUnit.MILLISECONDS))
+                .applyToSocketSettings(settings -> settings.connectTimeout(1200, TimeUnit.MILLISECONDS)
+                        .readTimeout(1200, TimeUnit.MILLISECONDS))
+                .build());
     }
 
     @Bean
