@@ -51,22 +51,26 @@ class AccountTransferLedger implements AccountPosting {
     }
 
     AccountRow account(long owner, int status) {
-        return account(jdbc.query("""
+        return findAccount(owner, status).orElseThrow(AccountTransferLedger::missing);
+    }
+
+    Optional<AccountRow> findAccount(long owner, int status) {
+        return uniqueAccount(jdbc.query("""
                 SELECT id, account_num, user_sn, status, balance FROM account WHERE user_sn = ? AND status = ?
                 """, this::readAccount, owner, status));
     }
 
     AccountRow account(String number) {
-        return account(jdbc.query("""
+        return uniqueAccount(jdbc.query("""
                 SELECT id, account_num, user_sn, status, balance FROM account WHERE account_num = ?
-                """, this::readAccount, number));
+                """, this::readAccount, number)).orElseThrow(AccountTransferLedger::missing);
     }
 
-    private AccountRow account(List<AccountRow> results) {
+    private Optional<AccountRow> uniqueAccount(List<AccountRow> results) {
         if (results.size() > 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "계좌를 하나로 확인할 수 없어요.");
         }
-        return results.stream().findFirst().orElseThrow(AccountTransferLedger::missing);
+        return results.stream().findFirst();
     }
 
     Optional<TransferRow> findCommitted(long actor, String operation, String key) {
@@ -137,19 +141,28 @@ class AccountTransferLedger implements AccountPosting {
 
     @Override
     public void open(NewAccount account) {
-        if (account.status() == AccountTransferService.PARENT_SPENDING) {
+        try {
             transaction.executeWithoutResult(ignored -> {
-                insertAccount(account);
-                applyGuardianWelcomeCredit(account.owner());
+                var existing = findAccount(account.owner(), account.status());
+                if (existing.isPresent()) {
+                    requireSameAccount(account, existing);
+                    return;
+                }
+                jdbc.update("INSERT INTO account (account_num, user_sn, status, balance) VALUES (?, ?, ?, 0)",
+                        account.accountNumber(), account.owner(), account.status());
+                if (account.status() == AccountTransferService.PARENT_SPENDING) {
+                    applyGuardianWelcomeCredit(account.owner());
+                }
             });
-            return;
+        } catch (DuplicateKeyException duplicate) {
+            requireSameAccount(account, findAccount(account.owner(), account.status()));
         }
-        insertAccount(account);
     }
 
-    private void insertAccount(NewAccount account) {
-        jdbc.update("INSERT INTO account (account_num, user_sn, status, balance) VALUES (?, ?, ?, 0)",
-                account.accountNumber(), account.owner(), account.status());
+    private static void requireSameAccount(NewAccount request, Optional<AccountRow> existing) {
+        if (existing.filter(row -> row.number().equals(request.accountNumber())).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "계좌 번호와 가입 정보를 확인해 주세요.");
+        }
     }
 
     void creditGuardianWelcome(long guardianId) {

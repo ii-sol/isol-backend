@@ -9,6 +9,7 @@ import org.springframework.web.bind.annotation.*;
 import shinhan.server_child.domain.loan.service.LoanService;
 import shinhan.server_child.domain.user.service.UserService;
 import shinhan.server_common.domain.account.service.AccountService;
+import shinhan.server_common.domain.account.service.AccountService.AccountSetup;
 import shinhan.server_common.domain.user.dto.*;
 import shinhan.server_common.global.exception.AuthException;
 import shinhan.server_common.global.security.JwtService;
@@ -213,9 +214,10 @@ public class UserController {
         ChildFindOneResponse user = userService.join(joinInfoSaveRequest);
 
         if (user != null) {
-            accountService.createAccount(user.getSn(), user.getPhoneNum(), 1);
-            accountService.createAccount(user.getSn(), user.getPhoneNum(), 2);
-            return success("가입되었습니다.");
+            AccountSetup setup = accountService.prepareAccounts(user.getSn(), user.getPhoneNum(), 1, 2);
+            if (setup == AccountSetup.READY) return success("가입되었습니다.");
+            response.setStatus(HttpStatus.ACCEPTED.value());
+            return success("회원 정보가 저장됐어요. 로그인할 때 계좌를 다시 확인해요.");
         } else {
             response.setStatus(HttpStatus.BAD_REQUEST.value());
             return error("가입에 실패하였습니다.", HttpStatus.BAD_REQUEST);
@@ -237,6 +239,7 @@ public class UserController {
         try {
             ChildFindOneResponse user = userService.login(loginInfoFindRequest);
             List<FamilyInfoResponse> myFamilyInfo = userService.getFamilyInfo(user.getSn());
+            AccountSetup setup = accountService.prepareAccounts(user.getSn(), user.getPhoneNum(), 1, 2);
 
             myFamilyInfo.forEach(info -> log.info("Family Info - SN: {}, Name: {}", info.getSn(), info.getName()));
 
@@ -245,6 +248,7 @@ public class UserController {
                     .name(user.getName())
                     .profileId(user.getProfileId())
                     .familyInfo(myFamilyInfo)
+                    .accountSetup(setup == AccountSetup.READY ? null : setup.name())
                     .build();
             JwtTokenResponse jwtTokenResponse = JwtTokenResponse.builder()
                     .accessToken(jwtService.createAccessToken(userInfoResponse))

@@ -16,6 +16,7 @@ class AccountSchemaConfiguration {
     DataSourceInitializer accountTransferSchema(@Qualifier("externalDataSource") DataSource dataSource) {
         var initializer = new DataSourceInitializer();
         initializer.setDataSource(dataSource);
+        // This optional initializer provisions companion tables. The deployment migrates the baseline account table.
         initializer.setDatabasePopulator(new ResourceDatabasePopulator(
                 new ClassPathResource("db/account/V1__transfer_receipts.sql"),
                 new ClassPathResource("db/account/V2__guardian_welcome_credit.sql")));

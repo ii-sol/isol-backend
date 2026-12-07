@@ -27,6 +27,7 @@ import shinhan.server_common.global.exception.ErrorCode;
 class RemoteAccountPosting implements AccountPosting {
     private static final String PATH = "/internal/account/v1";
     private final RestClient client;
+    private final RestClient accountOpeningClient;
 
     RemoteAccountPosting(@Value("${isol.account.service.url}") String origin,
                          @Value("${isol.account.service.key:}") String key,
@@ -46,28 +47,34 @@ class RemoteAccountPosting implements AccountPosting {
             }
             http.sslContext(sslBundles.getBundle(sslBundle).createSslContext());
         }
-        var factory = new JdkClientHttpRequestFactory(http.build());
-        factory.setReadTimeout(Duration.ofSeconds(4));
-        client = RestClient.builder().baseUrl(origin).requestFactory(factory)
+        var transport = http.build();
+        client = client(origin, key, transport, Duration.ofSeconds(4));
+        accountOpeningClient = client(origin, key, transport, Duration.ofSeconds(2));
+    }
+
+    private static RestClient client(String origin, String key, HttpClient http, Duration timeout) {
+        var factory = new JdkClientHttpRequestFactory(http);
+        factory.setReadTimeout(timeout);
+        return RestClient.builder().baseUrl(origin).requestFactory(factory)
                 .defaultHeader(AccountServiceCredential.HEADER, key).build();
     }
 
     @Override
     public Receipt post(Posting posting) {
-        return send("/postings", posting, Receipt.class);
+        return send(client, "/postings", posting, Receipt.class);
     }
 
     @Override
     public Balances move(Movement movement) {
-        return send("/movements", movement, Balances.class);
+        return send(client, "/movements", movement, Balances.class);
     }
 
     @Override
     public void open(NewAccount account) {
-        send("/accounts", account, Void.class);
+        send(accountOpeningClient, "/accounts", account, Void.class);
     }
 
-    private <T> T send(String operation, Object command, Class<T> type) {
+    private static <T> T send(RestClient client, String operation, Object command, Class<T> type) {
         try {
             return client.post().uri(PATH + operation).body(command).exchange((request, response) -> {
                 var status = HttpStatus.resolve(response.getStatusCode().value());

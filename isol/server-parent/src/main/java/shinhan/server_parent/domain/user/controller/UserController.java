@@ -7,6 +7,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import shinhan.server_common.domain.account.service.AccountService;
+import shinhan.server_common.domain.account.service.AccountService.AccountSetup;
 import shinhan.server_common.domain.user.dto.*;
 import shinhan.server_common.global.exception.AuthException;
 import shinhan.server_common.global.security.JwtService;
@@ -168,8 +169,10 @@ public class UserController {
         ParentsFindOneResponse user = userService.join(joinInfoSaveRequest);
 
         if (user != null) {
-            accountService.createAccount(user.getSn(), user.getPhoneNum(), 3);
-            return success("가입되었습니다.");
+            AccountSetup setup = accountService.prepareAccounts(user.getSn(), user.getPhoneNum(), 3);
+            if (setup == AccountSetup.READY) return success("가입되었습니다.");
+            response.setStatus(HttpStatus.ACCEPTED.value());
+            return success("회원 정보가 저장됐어요. 로그인할 때 계좌를 다시 확인해요.");
         } else {
             response.setStatus(HttpStatus.BAD_REQUEST.value());
             return error("가입에 실패하였습니다.", HttpStatus.BAD_REQUEST);
@@ -191,6 +194,7 @@ public class UserController {
         try {
             ParentsFindOneResponse user = userService.login(loginInfoFindRequest);
             List<FamilyInfoResponse> myFamilyInfo = userService.getFamilyInfo(user.getSn());
+            AccountSetup setup = accountService.prepareAccounts(user.getSn(), user.getPhoneNum(), 3);
 
             myFamilyInfo.forEach(info -> log.info("Family Info - SN: {}, Name: {}", info.getSn(), info.getName()));
 
@@ -199,6 +203,7 @@ public class UserController {
                     .name(user.getName())
                     .profileId(user.getProfileId())
                     .familyInfo(myFamilyInfo)
+                    .accountSetup(setup == AccountSetup.READY ? null : setup.name())
                     .build();
             JwtTokenResponse jwtTokenResponse = JwtTokenResponse.builder()
                     .accessToken(jwtService.createAccessToken(userInfoResponse))

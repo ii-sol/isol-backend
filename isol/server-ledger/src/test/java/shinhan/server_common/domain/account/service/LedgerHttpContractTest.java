@@ -7,13 +7,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ssl.SslBundles;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,6 +33,7 @@ import static shinhan.server_common.domain.account.service.AccountTransferServic
                 "isol.account.writer.db.url=jdbc:h2:mem:ledger-http;MODE=MySQL;DB_CLOSE_DELAY=-1",
                 "isol.account.writer.db.username=sa", "isol.account.service.key=local_ledger_http_contract_key",
                 "isol.account.initialize-schema=true"})
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LedgerHttpContractTest {
     private final String childNumber = "270-1111-2222-01";
     private final String parentNumber = "270-2222-3333-03";
@@ -37,7 +42,7 @@ class LedgerHttpContractTest {
     @Autowired SslBundles sslBundles;
     JdbcTemplate jdbc;
 
-    @BeforeEach
+    @BeforeAll
     void schema() {
         jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("""
@@ -49,6 +54,12 @@ class LedgerHttpContractTest {
                 receiver_account_num VARCHAR(25), amount INT, message_code INT, sender_balance INT,
                 receiver_balance INT, create_date TIMESTAMP)
                 """);
+        new ResourceDatabasePopulator(new ClassPathResource("db/account/V3__one_account_per_user_and_type.sql"))
+                .execute(dataSource);
+    }
+
+    @BeforeEach
+    void resetRecords() {
         jdbc.update("DELETE FROM isol_guardian_welcome_credit");
         jdbc.update("DELETE FROM isol_account_transfer_entry");
         jdbc.update("DELETE FROM isol_account_transfer");
@@ -101,6 +112,43 @@ class LedgerHttpContractTest {
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("HTTPS origin");
         assertThatThrownBy(() -> new RemoteAccountPosting("http://127.0.0.1:" + port, "local_ledger_http_contract_key", "ledger", sslBundles))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires an HTTPS origin");
+    }
+
+    @Test
+    void createsAnAccountAndSignupCreditOnceWithConcurrentRequests() throws Exception {
+        var remote = new RemoteAccountPosting("http://127.0.0.1:" + port, "local_ledger_http_contract_key", "", sslBundles);
+        var command = new NewAccount(parentNumber, 12, 3);
+        var start = new CountDownLatch(1);
+        var requests = Executors.newFixedThreadPool(2);
+        try {
+            var first = requests.submit(() -> {
+                start.await();
+                remote.open(command);
+                return null;
+            });
+            var second = requests.submit(() -> {
+                start.await();
+                remote.open(command);
+                return null;
+            });
+            start.countDown();
+            first.get(10, TimeUnit.SECONDS);
+            second.get(10, TimeUnit.SECONDS);
+        } finally {
+            requests.shutdownNow();
+        }
+
+        assertThat(jdbc.queryForList("SELECT balance FROM account", Integer.class)).containsExactly(5_000_000);
+        assertThat(jdbc.queryForList("SELECT amount_won FROM isol_guardian_welcome_credit", Integer.class))
+                .containsExactly(5_000_000);
+        assertThatThrownBy(() -> remote.open(new NewAccount(parentNumber, 13, 3)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThatThrownBy(() -> remote.open(new NewAccount("270-3333-3333-03", 12, 3)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM isol_guardian_welcome_credit", Integer.class)).isEqualTo(1);
     }
 
     @Test

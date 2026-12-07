@@ -1,7 +1,10 @@
 package shinhan.server_common.domain.account.service;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.dto.*;
 import shinhan.server_common.domain.account.entity.Account;
 import shinhan.server_common.domain.account.repository.AccountHistoryRepository;
@@ -17,6 +20,7 @@ import java.util.List;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AccountService {
 
     private final AccountHistoryRepository accountHistoryRepository;
@@ -31,6 +35,30 @@ public class AccountService {
 
         String accountNum = makeAccountNumber(phoneNumber, status);
         posting.open(new AccountPosting.NewAccount(accountNum, serialNumber, status));
+    }
+
+    public AccountSetup prepareAccounts(long serialNumber, String phoneNumber, int... statuses) {
+        try {
+            for (int status : statuses) {
+                if (ledger.findAccount(serialNumber, status).isEmpty()) {
+                    createAccount(serialNumber, phoneNumber, status);
+                }
+            }
+            return AccountSetup.READY;
+        } catch (ResponseStatusException failure) {
+            if (failure.getStatusCode().is4xxClientError()) return AccountSetup.NEEDS_REVIEW;
+            return AccountSetup.PENDING;
+        } catch (DataAccessException failure) {
+            log.warn("Account setup deferred after {}", failure.getClass().getSimpleName());
+            return AccountSetup.PENDING;
+        } catch (CustomException failure) {
+            if (failure.getErrorCode() == ErrorCode.INVALID_PHONE_NUMBER) return AccountSetup.NEEDS_REVIEW;
+            throw failure;
+        }
+    }
+
+    public enum AccountSetup {
+        READY, PENDING, NEEDS_REVIEW
     }
 
     //계좌 개별 조회

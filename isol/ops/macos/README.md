@@ -35,6 +35,12 @@ Caddy는 자녀·보호자 API에 직접 요청을 전달한다. 역할 API는 �
 
 첫 전환을 롤백할 때는 백업한 설정과 JAR을 복원한다. Compose에서 MySQL을 재기동해 준비 상태를 확인하고 원장을 먼저 재생성한 뒤 자녀·보호자 API와 Caddy를 재생성한다. 기존 볼륨을 계속 사용한다.
 
+## 가입 계좌 복구 마이그레이션
+
+기존 MySQL 볼륨은 `isol_external.account`에서 `user_sn, status` 조합의 중복을 확인하고 `server-common/src/main/resources/db/account/V3__one_account_per_user_and_type.sql`을 관리자 계정으로 한 번 적용한다. `SHOW INDEX FROM isol_external.account`에 `uq_isol_account_owner_status`가 있으면 적용이 끝난 상태다. 신규 볼륨은 `prepare.py`가 준비한 초기화 스크립트에서 적용한다. 기존 개발 DB도 같은 순서로 전환한다. `isol.account.initialize-schema`는 기존 계좌 테이블에 연결할 보조 테이블을 준비하는 옵션이다.
+
+원장이 중단되면 가입에서 회원 정보를 먼저 확정하고 계좌 준비를 202 응답으로 안내한다. 로그인은 비밀번호를 확인한 뒤 빠진 계좌만 다시 준비한다. 보호자 지원금은 새 생활 계좌와 같은 원장 트랜잭션에서 한 번 확정된다.
+
 ## 고정 도메인과 HTTPS
 
 Cloudflare 계정에서 등록한 도메인을 선택하고 관리형 Tunnel을 생성한다. 공개 호스트 이름의 전달 대상으로 `http://web:80`을 지정한다. Tunnel 토큰을 이 맥북 실행 디렉터리의 `.env`에 저장한 뒤 `start.sh`를 실행하면 Connector가 함께 기동한다. 브라우저와 Cloudflare 사이에서 등록 도메인의 인증서를 사용하고, Tunnel은 맥북에서 외부로 연결한다. [Cloudflare Tunnel 설정](https://developers.cloudflare.com/tunnel/get-started/)
