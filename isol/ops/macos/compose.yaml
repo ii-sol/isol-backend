@@ -180,6 +180,7 @@ services:
       - 127.0.0.1:${ISOL_WEB_PORT:-41800}:80
     environment:
       ISOL_PREVIEW_PROXY: ${ISOL_PREVIEW_PROXY:-192.0.2.1/32}
+      ISOL_TUNNEL_SUBNET: ${ISOL_TUNNEL_SUBNET:-172.29.238.0/28}
     networks: [default, tunnel_ingress]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
@@ -210,4 +211,4 @@ networks:
   tunnel_ingress:
     ipam:
       config:
-        - subnet: 172.29.238.0/28
+        - subnet: ${ISOL_TUNNEL_SUBNET:-172.29.238.0/28}

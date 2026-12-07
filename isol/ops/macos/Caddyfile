@@ -1,6 +1,6 @@
 {
 	servers {
-		trusted_proxies static 172.29.238.0/28 {$ISOL_PREVIEW_PROXY:192.0.2.1/32}
+		trusted_proxies static {$ISOL_TUNNEL_SUBNET:172.29.238.0/28} {$ISOL_PREVIEW_PROXY:192.0.2.1/32}
 		trusted_proxies_strict
 	}
 }
