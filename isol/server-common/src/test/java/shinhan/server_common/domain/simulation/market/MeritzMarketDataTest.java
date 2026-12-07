@@ -165,24 +165,69 @@ class MeritzMarketDataTest {
     }
 
     @Test
-    void reportsAfterHoursSeparatelyWithoutInventingAnExecutionTime() {
-        setUpMarket(Clock.fixed(Instant.parse("2026-11-27T18:30:00Z"), ZoneOffset.UTC));
+    void comparesAfterHoursWithTheSameEasternTradingDayRegularClose() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-12-07T22:21:00Z"), ZoneOffset.UTC));
         token();
-        read("/market/v1/overseas/prices/after", Map.of("mrkt_cls_code", "AX", "iscd", "SPY"), """
-                {"rsp_cd":"0000","data":{"iscd":"SPY","mkt_aft_prpr":"599.25","mkt_aft_prdy_vrss_sign":"5",
-                "mkt_aft_prdy_vrss":"0.75","mkt_aft_prdy_ctrt":"0.125"}}
+        read("/market/v1/overseas/prices/after", Map.of("mrkt_cls_code", "OQ", "iscd", "NVDA"), """
+                {"rsp_cd":"0000","data":{"iscd":"NVDA","mkt_aft_prpr":"130.5681","mkt_aft_prdy_vrss_sign":"5",
+                "mkt_aft_prdy_vrss":"8.2419","mkt_aft_prdy_ctrt":"5.94"}}
+                """);
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "NVDA", "mod_stpr_cls_code", "0"), """
+                {"rsp_cd":"0000","data":[{"date":"20261208","prpr":"132","iscd":"NVDA"},
+                {"date":"20261204","prpr":"138.81","iscd":"NVDA"},
+                {"date":"20261207","prpr":"129","iscd":"OTHER"},
+                {"date":"20261207","prpr":"130.8700","iscd":"NVDA"}]}
                 """);
 
-        var extended = market.extendedQuote(US);
+        var extended = market.extendedQuote("US:OQ:NVDA");
         assertEquals("AFTER", extended.phase());
         assertEquals("AFTER", extended.quote().session());
-        assertEquals("599.25", extended.quote().price());
-        assertEquals("-0.75", extended.quote().changeAmount());
-        assertEquals("-0.125", extended.quote().changePercent());
-        assertEquals("SOURCE_PREVIOUS_CLOSE", extended.quote().reference());
+        assertEquals("130.5681", extended.quote().price());
+        assertEquals("-0.3019", extended.quote().changeAmount());
+        assertEquals("-0.2307", extended.quote().changePercent());
+        assertEquals("130.87", extended.quote().referencePrice());
+        assertEquals("REGULAR_PRICE", extended.quote().reference());
         assertNull(extended.quote().observedAt());
-        assertEquals(Instant.parse("2026-11-27T18:30:00Z"), extended.quote().receivedAt());
+        assertEquals(Instant.parse("2026-12-07T22:21:00Z"), extended.quote().receivedAt());
         assertEquals("MERITZ_REST_AFTER", extended.quote().source());
+        server.verify();
+    }
+
+    @Test
+    void keepsTheAfterHoursPriceWhenTheEarlyCloseDailyBarIsUnavailable() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-11-27T18:30:00Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/prices/after", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":{"iscd":"SPY","mkt_aft_prpr":"599.25","mkt_aft_prdy_vrss_sign":"5",
+                "mkt_aft_prdy_vrss":"0.75"}}
+                """);
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":[{"date":"20261125","prpr":"600"}]}
+                """);
+        var extended = market.extendedQuote(US);
+        assertEquals("AFTER", extended.phase());
+        assertEquals("599.25", extended.quote().price());
+        assertNull(extended.quote().changeAmount());
+        assertNull(extended.quote().changePercent());
+        assertNull(extended.quote().referencePrice());
+        server.verify();
+    }
+
+    @Test
+    void matchesTheLatestCompletedSessionAcrossTheWeekendBeforeComparingAnUndatedQuote() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-11-29T15:00:00Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/prices/after", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":{"iscd":"SPY","mkt_aft_prpr":"605","mkt_aft_prdy_vrss_sign":"2",
+                "mkt_aft_prdy_vrss":"5"}}
+                """);
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":[{"date":"20261127","prpr":"604"},{"date":"20261125","prpr":"600"}]}
+                """);
+        var extended = market.extendedQuote(US);
+        assertEquals("CLOSED", extended.phase());
+        assertEquals("604", extended.quote().referencePrice());
+        assertEquals("1", extended.quote().changeAmount());
         server.verify();
     }
 

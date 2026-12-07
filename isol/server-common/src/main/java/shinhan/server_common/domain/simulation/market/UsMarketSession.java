@@ -38,11 +38,25 @@ enum UsMarketSession {
         if (time.isBefore(REGULAR_OPEN)) {
             return PRE;
         }
-        boolean early = EARLY_CLOSES.contains(date.toString());
-        if (time.isBefore(early ? EARLY_REGULAR_CLOSE : REGULAR_CLOSE)) {
+        if (time.isBefore(regularClose(date))) {
             return REGULAR;
         }
-        return time.isBefore(early ? EARLY_AFTER_CLOSE : AFTER_CLOSE) ? AFTER : CLOSED;
+        return time.isBefore(EARLY_CLOSES.contains(date.toString()) ? EARLY_AFTER_CLOSE : AFTER_CLOSE) ? AFTER : CLOSED;
+    }
+
+    static LocalDate latestRegularCloseDate(ZonedDateTime eastern) {
+        LocalDate date = eastern.toLocalDate();
+        if (!covered(date)) {
+            return null;
+        }
+        if (tradingDay(date) && !eastern.toLocalTime().isBefore(regularClose(date))) {
+            return date;
+        }
+        return previousTradingDay(date);
+    }
+
+    private static LocalTime regularClose(LocalDate date) {
+        return EARLY_CLOSES.contains(date.toString()) ? EARLY_REGULAR_CLOSE : REGULAR_CLOSE;
     }
 
     static LocalDate previousTradingDay(LocalDate date) {

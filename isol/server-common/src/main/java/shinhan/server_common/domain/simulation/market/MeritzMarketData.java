@@ -133,7 +133,7 @@ public class MeritzMarketData implements MarketData {
         UsMarketSession phase = UsMarketSession.at(eastern);
         ExtendedQuote quote = switch (phase) {
             case PRE -> preMarketQuote(instrument, eastern.toLocalDate());
-            case AFTER, CLOSED -> afterMarketQuote(instrument);
+            case AFTER, CLOSED -> afterMarketQuote(instrument, eastern, phase == UsMarketSession.AFTER);
             default -> null;
         };
         return new ExtendedHours(phase.name(), quote);
@@ -170,8 +170,9 @@ public class MeritzMarketData implements MarketData {
         }
         BigDecimal price = positive(latest, "prpr");
         // A second provider call fits the role's deadline only after a fast first read.
-        BigDecimal previous = System.nanoTime() - startedAt < DAILY_CONTINUATION_BUDGET_NANOS
-                ? previousUsClose(instrument, UsMarketSession.previousTradingDay(easternDay)) : null;
+        LocalDate previousDay = UsMarketSession.previousTradingDay(easternDay);
+        BigDecimal previous = previousDay != null && System.nanoTime() - startedAt < DAILY_CONTINUATION_BUDGET_NANOS
+                ? regularCloseOn(recentUsDaily(instrument), instrument, previousDay) : null;
         PriceChange change = changeFromReference(price, previous);
         boolean delayed = explicitDelay(latest) || observedAt.isBefore(result.receivedAt().minusSeconds(180));
         return new ExtendedQuote("PRE", price.toPlainString(), decimal(change.amount()), decimal(change.percent()),
@@ -179,36 +180,61 @@ public class MeritzMarketData implements MarketData {
                 "MERITZ_REST_MINUTE", delayed);
     }
 
-    private BigDecimal previousUsClose(Instrument instrument, LocalDate previousDay) {
-        if (previousDay == null) {
-            return null;
-        }
+    private Iterable<JsonNode> recentUsDaily(Instrument instrument) {
         try {
-            for (JsonNode row : read(Endpoint.US_DAILY, dailyParams(instrument), 60).data()) {
-                if (previousDay.equals(candleDate(row)) && matchesSymbol(row, instrument, false)) {
-                    return positive(row, "stck_clpr", "prpr", "stck_prpr");
-                }
-            }
+            return read(Endpoint.US_DAILY, dailyParams(instrument), 60).data();
         } catch (ResponseStatusException error) {
             if (error.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) {
                 throw error;
             }
         }
+        return List.of();
+    }
+
+    private static BigDecimal regularCloseOn(Iterable<JsonNode> rows, Instrument instrument, LocalDate tradingDay) {
+        if (tradingDay == null) {
+            return null;
+        }
+        for (JsonNode row : rows) {
+            if (tradingDay.equals(candleDate(row)) && matchesSymbol(row, instrument, false)) {
+                BigDecimal close = positive(row, "stck_clpr", "prpr", "stck_prpr");
+                if (close != null) {
+                    return close;
+                }
+            }
+        }
         return null;
     }
 
-    private ExtendedQuote afterMarketQuote(Instrument instrument) {
+    private ExtendedQuote afterMarketQuote(Instrument instrument, ZonedDateTime eastern, boolean active) {
+        long startedAt = System.nanoTime();
         Snapshot result = read(Endpoint.US_AFTER_QUOTE, params(instrument), 12);
         JsonNode row = first(result.data());
         BigDecimal price = positive(row, "mkt_aft_prpr");
         if (price == null || !matchesSymbol(row, instrument, true)) {
             return null;
         }
-        PriceChange change = changeFromProvider(row, price, null, "mkt_aft_");
+        BigDecimal regularClose = null;
+        LocalDate tradingDay = UsMarketSession.latestRegularCloseDate(eastern);
+        if (tradingDay != null && System.nanoTime() - startedAt < DAILY_CONTINUATION_BUDGET_NANOS) {
+            Iterable<JsonNode> rows = recentUsDaily(instrument);
+            if (active || afterSnapshotMatchesDay(row, price, rows, instrument, tradingDay)) {
+                regularClose = regularCloseOn(rows, instrument, tradingDay);
+            }
+        }
+        PriceChange change = changeFromReference(price, regularClose);
         // Meritz returns a snapshot without the exchange time or trading date.
         return new ExtendedQuote("AFTER", price.toPlainString(), decimal(change.amount()), decimal(change.percent()),
-                decimal(change.reference()), change.reference() == null && change.percent() == null ? null : "SOURCE_PREVIOUS_CLOSE",
+                decimal(regularClose), regularClose == null ? null : "REGULAR_PRICE",
                 null, result.receivedAt(), "MERITZ_REST_AFTER", explicitDelay(row));
+    }
+
+    private static boolean afterSnapshotMatchesDay(JsonNode row, BigDecimal price, Iterable<JsonNode> daily,
+                                                    Instrument instrument, LocalDate tradingDay) {
+        BigDecimal sourcePrevious = changeFromProvider(row, price, null, "mkt_aft_").reference();
+        BigDecimal previous = regularCloseOn(daily, instrument, UsMarketSession.previousTradingDay(tradingDay));
+        // Outside an active session, the undated row must corroborate the last session's prior close.
+        return sourcePrevious != null && previous != null && sourcePrevious.compareTo(previous) == 0;
     }
 
     private static PriceChange changeFromProvider(JsonNode row, BigDecimal price, BigDecimal previous, String prefix) {
