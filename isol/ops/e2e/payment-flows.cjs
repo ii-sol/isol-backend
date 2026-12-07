@@ -157,11 +157,11 @@ async function createAllowance(page, parentId, value, message) {
   return body.id;
 }
 
-async function decideAllowance(page, id, approve) {
+async function refuseAllowance(page, id) {
   await go(page, "parent", `/allowance/requests/${id}`);
-  await button(page, approve ? "승인" : "거절").click();
-  await page.getByRole("group", { name: "용돈 요청 처리 확인" }).getByRole("button", { name: "확인", exact: true }).click();
-  await page.getByText(approve ? "지급 완료" : "거절", { exact: true }).waitFor();
+  await button(page, "거절").click();
+  await button(page.getByRole("dialog", { name: "용돈 요청 거절" }), "거절 확정").click();
+  await page.getByRole("status").filter({ hasText: /^거절$/ }).waitFor();
   await evidence(page, "parent-allowance-request");
 }
 
@@ -327,13 +327,47 @@ async function main() {
     console.log("PASS child and guardian transfers, home ledger credit/debit, persistent receipts, balance and repeated key");
 
     const acceptedId = await createAllowance(childPage, parentId, 3300, "검증 용돈 지급");
-    await decideAllowance(parentPage, acceptedId, true);
+    await go(parentPage, "parent", "/allowance");
+    const requestCard = parentPage.getByRole("article").filter({ hasText: "검증 용돈 지급" });
+    const review = parentPage.getByRole("dialog", { name: "용돈 지급 확인" });
+    await button(requestCard, "지급하기").waitFor();
+    await evidence(parentPage, "parent-allowance-overview");
+    await button(requestCard, "지급하기").press("Enter");
+    await review.getByText("100,700원", { exact: true }).waitFor();
+    await parentPage.keyboard.press("Escape");
+    await review.waitFor({ state: "hidden" });
+    await button(requestCard, "지급하기").click();
+    await evidence(parentPage, "parent-allowance-payment-review");
+
+    const updateFunds = (value) => sql(`UPDATE isol_external.account SET balance=${value} WHERE user_sn=${parentId} AND status=3; SELECT ROW_COUNT();`);
+    const receipts = () => sql(`SELECT COUNT(*) FROM isol_external.isol_account_transfer WHERE actor_id=${parentId} AND operation='PAYOUT' AND request_key=SHA2('allowance:temporal:${acceptedId}', 256);`);
+    assert.equal(updateFunds(1000), "1");
+    const [conflict] = await Promise.all([
+      parentPage.waitForResponse((response) => new URL(response.url()).pathname.endsWith(`/v2/allowance/requests/${acceptedId}/decisions`)),
+      button(review, "지급 확정").click(),
+    ]);
+    assert.equal(conflict.status(), 409);
+    await review.waitFor({ state: "hidden" });
+    await requestCard.getByRole("status").filter({ hasText: "지급 실패" }).waitFor();
+    await requestCard.getByRole("alert").filter({ hasText: "보호자 지급 계좌의 잔액이 부족해요." }).waitFor();
+    assert.equal((await balance(child, "child", childToken)).balance, 49300);
+    assert.equal(receipts(), "0");
+    await parentPage.reload();
+    await requestCard.getByRole("alert").filter({ hasText: "보호자 지급 계좌의 잔액이 부족해요." }).waitFor();
+    assert.equal(await button(requestCard, "지급 다시 시도").isDisabled(), true);
+    await evidence(parentPage, "parent-allowance-insufficient-funds");
+    assert.equal(updateFunds(100700), "1");
+    await button(requestCard, "새로고침").click();
+    await button(requestCard, "지급 다시 시도").click();
+    await button(review, "지급 확정").click();
+    await requestCard.getByRole("status").filter({ hasText: "지급 완료" }).waitFor();
+    assert.equal(receipts(), "1");
     await go(childPage, "child", `/allowance/irregular/${acceptedId}`);
     await childPage.getByText("지급 완료", { exact: true }).waitFor();
     assert.equal((await balance(child, "child", childToken)).balance, 52600);
     assert.equal((await balance(parent, "parent", parentToken)).balance, 97400);
     const declinedId = await createAllowance(childPage, parentId, 3500, "검증 용돈 거절");
-    await decideAllowance(parentPage, declinedId, false);
+    await refuseAllowance(parentPage, declinedId);
     const cancelledId = await createAllowance(childPage, parentId, 3700, "검증 용돈 취소");
     await button(childPage, "요청 취소").click();
     await button(childPage, "취소 확정").click();
@@ -341,7 +375,7 @@ async function main() {
     const cancelled = await request(child, "child", `/v2/allowance/requests/${cancelledId}`, { token: childToken });
     assert.equal(cancelled.value.status, 6);
     assert.equal((await balance(child, "child", childToken)).balance, 52600);
-    console.log("PASS allowance request, approval and payment, refusal, cancellation");
+    console.log("PASS allowance, real insufficient-funds conflict, same-request retry and single ledger receipt, refusal and cancellation");
 
     const planId = await regularAllowance(parentPage, childPage, parent, parentToken, childId);
     await go(parentPage, "parent", `/allowance/update/${planId}`);

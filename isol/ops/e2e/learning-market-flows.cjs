@@ -242,7 +242,10 @@ async function market(childPage, parentPage, child, guardian) {
     assert.equal(order.status, "AWAITING_APPROVAL");
     assert.equal(order.instrumentId, instrument.id);
     await go(parentPage, "parent", "/invest?view=account");
-    await label(parentPage, "조회 자녀").selectOption(String(child.id));
+    const childPicker = parentPage.getByRole("region", { name: "조회 자녀" });
+    await childPicker.getByText(child.name, { exact: true }).waitFor();
+    const childOption = childPicker.getByRole("button", { name: child.name, exact: true });
+    if (await childOption.isVisible()) await childOption.click();
     await button(parentPage, confirm ? "승인" : "거절").click();
     await button(parentPage, confirm ? "승인 확인" : "거절 확인").click();
     await getText(parentPage, confirm ? "결과 · 모의 체결" : "결과 · 거절");
