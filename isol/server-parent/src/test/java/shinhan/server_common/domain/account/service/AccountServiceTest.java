@@ -11,6 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import shinhan.ServerCommonApplication;
 import shinhan.ServerParentApplication;
@@ -33,11 +34,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @Transactional
 @ExtendWith(SpringExtension.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes = {ServerParentApplication.class, ServerCommonApplication.class})
 //@ActiveProfiles("test")
 //@DataJpaTest
 //@Import({ServerParentApplication.class, ServerCommonApplication.class})
 class AccountServiceTest {
+
+    private static final LocalDateTime HISTORY_DATE = LocalDateTime.of(2024, 8, 15, 12, 0);
 
     @Autowired EntityManager em;
     @Autowired AccountService accountService;
@@ -76,12 +80,14 @@ class AccountServiceTest {
     public void 계좌내역조회() {
 
         //given
+        createChild(2222L);
+        createChild(3333L);
         Account senderAccount = createNewAccount(2222L, "1234", 0);
         Account receiverAccount = createNewAccount(3333L, "5678", 0);
 
         //when
         createAccountHistory(senderAccount, receiverAccount);
-        List<AccountHistoryFindAllResponse> response = accountService.findAccountHistory(2222L, 2024, 8, 0);
+        List<AccountHistoryFindAllResponse> response = accountService.findAccountHistory(2222L, HISTORY_DATE.getYear(), HISTORY_DATE.getMonthValue(), 0);
 
         //then
         assertThat(response.get(0).getSenderBalance()).isEqualTo(1000);
@@ -121,9 +127,7 @@ class AccountServiceTest {
     public void tearDown(){
         accountRepository.deleteAll();
         accountHistoryRepository.deleteAll();
-        if(childRepository.findById(777).isPresent()) {
-            childRepository.deleteById(777);
-        }
+        // The child fixture rolls back with the test's user transaction.
     }
 
     private Account createNewAccount(Long serialNumber, String accountNum ,Integer status){
@@ -146,7 +150,7 @@ class AccountServiceTest {
                 .messageCode(0)
                 .senderBalance(1000)
                 .receiverBalance(1750)
-                .createDate(LocalDateTime.now())
+                .createDate(HISTORY_DATE)
                 .build();
         accountHistoryRepository.save(newAccountHistory);
 //        em.persist(accountHistory);
@@ -154,10 +158,9 @@ class AccountServiceTest {
 
     private Child createChild(Long userSerialNum){
         Child newChild = Child.builder()
-                .id(777)
                 .serialNum(userSerialNum)
                 .name("테스트아이")
-                .phoneNum("010-0000-0000")
+                .phoneNum("010-0000-%04d".formatted(userSerialNum))
                 .birthDate(Date.valueOf("2010-01-01"))
                 .profileId(1)
                 .accountInfo("$2a$10$D9yY91eRRO.GH9j2Ll1UPe/AXgYQYqv9UNuBlgNYL5.5dGJ19j06e")
@@ -169,8 +172,7 @@ class AccountServiceTest {
 
 //    private Parents createParents(Long userSerialNum){
 //        Parents parents = Parents.builder()
-//                .id(777)
-//                .serialNum(userSerialNum)
+////                .serialNum(userSerialNum)
 //                .name("부모")
 //                .phoneNum("010-0000-0000")
 //                .birthDate(Date.valueOf("1990-01-01"))

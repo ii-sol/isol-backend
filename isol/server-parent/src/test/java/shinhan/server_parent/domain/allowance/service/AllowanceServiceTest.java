@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import shinhan.ServerCommonApplication;
 import shinhan.ServerParentApplication;
@@ -38,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @Transactional
 @ExtendWith(SpringExtension.class)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(classes = {ServerParentApplication.class, ServerCommonApplication.class},
     properties = "ISOL_MONTHLY_ALLOWANCE_CUTOVER=2000-01-01T00:00:00")
 class AllowanceServiceTest {
@@ -157,15 +159,7 @@ class AllowanceServiceTest {
         monthlyAllowanceRepository.deleteAll();
         accountRepository.deleteAll();
         accountHistoryRepository.deleteAll();
-        if(childRepository.findById(777).isPresent()) {
-            childRepository.deleteById(777);
-        }
-        if(parentsRepository.findById(777).isPresent()) {
-            parentsRepository.deleteById(777);
-        }
-        if(familyRepository.findById(777).isPresent()){
-            familyRepository.deleteById(777);
-        }
+        // User and family fixtures roll back with the test's user transaction.
     }
 //    @Test
 //    void transmitMoneyforSchedule() {
@@ -207,7 +201,6 @@ class AllowanceServiceTest {
 
     private Child createChild(Long userSerialNum){
         Child newChild = Child.builder()
-                .id(777)
                 .serialNum(userSerialNum)
                 .name("테스트아이")
                 .phoneNum("010-0000-0000")
@@ -222,7 +215,6 @@ class AllowanceServiceTest {
 
     private Parents createParents(Long userSerialNum){
         Parents parents = Parents.builder()
-                .id(777)
                 .serialNum(userSerialNum)
                 .name("부모")
                 .phoneNum("010-0000-0000")
@@ -256,10 +248,9 @@ class AllowanceServiceTest {
 //        }
 
         Family family = Family.builder()
-                .id(777)
                 .parents(parents)
                 .child(child)
-                .parentsAlias("일시 용돈 테스트를 위한 가족 형성")
+                .parentsAlias("테스트 보호자")
                 .build();
         familyRepository.save(family);
         return family;

@@ -124,15 +124,7 @@ class AllowanceServiceTest {
     public void tearDown(){
         temporalAllowanceRepository.deleteAll();
         monthlyAllowanceRepository.deleteAll();
-        if(childRepository.findById(777).isPresent()) {
-            childRepository.deleteById(777);
-        }
-        if(parentsRepository.findById(777).isPresent()) {
-            parentsRepository.deleteById(777);
-        }
-        if(familyRepository.findById(777).isPresent()){
-            familyRepository.deleteById(777);
-        }
+        // User and family fixtures roll back with the test's user transaction.
     }
 
     private TemporalAllowance createTemporalAllowance(Long childSerialNum, Long parentsSerialNum, Integer status){
@@ -164,7 +156,6 @@ class AllowanceServiceTest {
 
     private Child createChild(Long userSerialNum){
         Child newChild = Child.builder()
-                .id(777)
                 .serialNum(userSerialNum)
                 .name("테스트아이")
                 .phoneNum("010-0000-0000")
@@ -179,7 +170,6 @@ class AllowanceServiceTest {
 
     private Parents createParents(Long userSerialNum){
         Parents parents = Parents.builder()
-                .id(777)
                 .serialNum(userSerialNum)
                 .name("부모")
                 .phoneNum("010-0000-0000")
@@ -201,10 +191,9 @@ class AllowanceServiceTest {
 //        }
 
         Family family = Family.builder()
-                .id(777)
                 .parents(parents)
                 .child(child)
-                .parentsAlias("일시 용돈 테스트를 위한 가족 형성")
+                .parentsAlias("테스트 보호자")
                 .build();
         familyRepository.save(family);
         return family;
