@@ -1,9 +1,8 @@
 package shinhan.server_common.domain.mission.dto;
 
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -18,13 +17,9 @@ import java.sql.Timestamp;
 @NoArgsConstructor
 public class MissionSaveRequest {
 
-    @NotNull(message = "아이 회원을 선택해주세요.")
-    @Min(value = 1000000000L, message = "고유번호 형식은 10자리 자연수입니다.")
-    @Max(value = 9999999999L, message = "고유번호 형식은 10자리 자연수입니다.")
+    @Positive(message = "아이 회원을 선택해주세요.")
     private long childSn;
-    @NotNull(message = "부모 회원을 선택해주세요.")
-    @Min(value = 1000000000L, message = "고유번호 형식은 10자리 자연수입니다.")
-    @Max(value = 9999999999L, message = "고유번호 형식은 10자리 자연수입니다.")
+    @Positive(message = "부모 회원을 선택해주세요.")
     private long parentsSn;
     @NotBlank(message = "미션 내용을 입력해주세요.")
     @Length(max = 20, message = "미션 내용은 최대 한글 기준 20자를 넘을 수 없습니다.")
