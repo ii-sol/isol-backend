@@ -3,6 +3,7 @@ package shinhan.server_child.domain.mission.service;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.coyote.BadRequestException;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,6 +13,7 @@ import shinhan.server_common.domain.mission.dto.MissionFindOneResponse;
 import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.mission.service.MissionOperations;
 import shinhan.server_common.domain.user.service.FamilyAccess;
 import shinhan.server_common.notification.service.RequestNotice;
 import shinhan.server_common.notification.service.RequestNotificationWriter;
@@ -25,8 +27,35 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @AllArgsConstructor
+@ConditionalOnProperty(name = "isol.mission.remote-enabled", havingValue = "false", matchIfMissing = true)
 @Transactional("missionTransactionManager")
-public class MissionService {
+public class MissionService implements MissionOperations {
+
+    @Override
+    public MissionFindOneResponse detail(Actor actor, int id) {
+        return getMission(actor.id(), id);
+    }
+
+    @Override
+    public List<MissionFindOneResponse> list(Actor actor, long childId, int firstStatus, int secondStatus) {
+        return firstStatus == secondStatus ? getMissions(actor.id(), firstStatus)
+                : getMissions(actor.id(), firstStatus, secondStatus);
+    }
+
+    @Override
+    public List<MissionFindOneResponse> history(Actor actor, long childId, int year, int month, Integer status) {
+        return getMissionsHistory(actor.id(), year, month, status);
+    }
+
+    @Override
+    public MissionFindOneResponse create(Actor actor, MissionSaveRequest request) {
+        return createMission(actor.id(), request);
+    }
+
+    @Override
+    public MissionFindOneResponse answer(Actor actor, MissionAnswerSaveRequest request) throws BadRequestException {
+        return updateMission(actor.id(), request);
+    }
 
     private final MissionRepository missionRepository;
     private final FamilyAccess access;

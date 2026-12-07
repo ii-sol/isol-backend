@@ -4,4 +4,5 @@ include 'server-common'
 include 'server-parent'
 include 'server-market'
 include 'server-ledger'
+include 'server-mission'
 

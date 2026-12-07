@@ -9,11 +9,12 @@ import java.util.Map;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.allowance.repository.TemporalAllowanceRepository;
 import shinhan.server_common.domain.allowance.service.TemporalAllowanceWorkflow;
 import shinhan.server_common.domain.loan.repository.LoanRepository;
 import shinhan.server_common.domain.loan.service.LoanServicingWorkflow;
-import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.mission.service.MissionPendingNotices;
 import shinhan.server_common.domain.simulation.SimulationApprovalNotices;
 import shinhan.server_common.domain.user.repository.FamilyRepository;
 import shinhan.server_common.notification.dto.NotificationFindAllResponse;
@@ -24,7 +25,7 @@ import shinhan.server_common.notification.entity.Notification;
 public class GuardianNotificationInbox {
     private final FamilyRepository families;
     private final TemporalAllowanceRepository allowances;
-    private final MissionRepository missions;
+    private final MissionPendingNotices missions;
     private final LoanRepository loans;
     private final LoanServicingWorkflow loanServicing;
     private final SimulationApprovalNotices investments;
@@ -77,10 +78,11 @@ public class GuardianNotificationInbox {
                 List.of(TemporalAllowanceWorkflow.REQUESTED, TemporalAllowanceWorkflow.PAYMENT_FAILED))
                 .forEach(row -> work.add(new RequestNotice(RequestNotice.Type.ALLOWANCE_REQUEST, row.getId().toString(),
                         row.getChildSerialNumber(), receiver, row.getCreateDate())));
-        missions.findByParentsSnAndChildSnInAndStatusIn(receiver, children, List.of(1, 6))
-                .forEach(row -> work.add(new RequestNotice(row.getStatus() == 1 ? RequestNotice.Type.MISSION_REQUEST
-                        : RequestNotice.Type.MISSION_COMPLETION, Integer.toString(row.getId()), row.getChildSn(), receiver,
-                        RequestNotice.seoulTime(row.getCreateDate().toInstant()))));
+        try {
+            work.addAll(missions.pending(receiver, children));
+        } catch (ResponseStatusException failure) {
+            if (!failure.getStatusCode().is5xxServerError()) throw failure;
+        }
         loans.findByParentIdAndChildIdInAndStatus(receiver, children, 1)
                 .forEach(row -> work.add(new RequestNotice(RequestNotice.Type.LOAN_REQUEST, Integer.toString(row.getId()),
                         row.getChildId(), receiver, RequestNotice.seoulTime(row.getCreateDate().toInstant()))));

@@ -4,11 +4,13 @@ import java.time.LocalDateTime;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.allowance.entity.TemporalAllowance;
 import shinhan.server_common.domain.allowance.repository.TemporalAllowanceRepository;
 import shinhan.server_common.domain.loan.repository.LoanRepository;
 import shinhan.server_common.domain.loan.service.LoanServicingWorkflow;
-import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.mission.service.MissionPendingNotices;
 import shinhan.server_common.domain.simulation.SimulationApprovalNotices;
 import shinhan.server_common.domain.user.dto.FamilyInfoInterface;
 import shinhan.server_common.domain.user.repository.FamilyRepository;
@@ -28,8 +30,9 @@ class GuardianNotificationInboxTest {
     private final FamilyRepository families = mock(FamilyRepository.class);
     private final TemporalAllowanceRepository allowances = mock(TemporalAllowanceRepository.class);
     private final NotificationStore store = mock(NotificationStore.class);
+    private final MissionPendingNotices missions = mock(MissionPendingNotices.class);
     private final GuardianNotificationInbox inbox = new GuardianNotificationInbox(families, allowances,
-            mock(MissionRepository.class), mock(LoanRepository.class), mock(LoanServicingWorkflow.class),
+            missions, mock(LoanRepository.class), mock(LoanServicingWorkflow.class),
             mock(SimulationApprovalNotices.class), store);
 
     @BeforeEach
@@ -89,6 +92,20 @@ class GuardianNotificationInboxTest {
         verify(allowances, times(3)).findByParentsSerialNumberAndChildSerialNumberInAndStatusIn(RECEIVER,
                 List.of(CHILD), List.of(1, 8));
         verifyNoMoreInteractions(allowances);
+    }
+
+    @Test
+    void missionOutageLeavesAllowanceWorkAvailable() {
+        pendingAllowance();
+        when(missions.pending(RECEIVER, List.of(CHILD)))
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+        Notification allowance = allowanceNotice(CHILD, false);
+        when(store.ensure(REQUEST, "검증자녀")).thenReturn(allowance);
+
+        assertThat(inbox.list(RECEIVER)).singleElement().satisfies(notice -> {
+            assertThat(notice.getNotificationSerialNumber()).isEqualTo(REQUEST.id());
+            assertThat(notice.getActionRequired()).isTrue();
+        });
     }
 
     private void pendingAllowance() {

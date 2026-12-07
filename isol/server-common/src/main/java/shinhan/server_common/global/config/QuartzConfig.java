@@ -9,6 +9,8 @@ import org.quartz.SchedulerFactory;
 import org.quartz.Trigger;
 import org.quartz.TriggerBuilder;
 import org.quartz.impl.StdSchedulerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.quartz.SpringBeanJobFactory;
@@ -17,7 +19,11 @@ import shinhan.server_common.job.MyJob;
 @Configuration
 public class QuartzConfig {
 
+    @Value("${isol.mission.remote-enabled:false}")
+    private boolean missionRemote;
+
     @Bean
+    @ConditionalOnProperty(name = "isol.mission.remote-enabled", havingValue = "false", matchIfMissing = true)
     public JobDetail myJobDetail() {
         return JobBuilder.newJob(MyJob.class)
             .withIdentity("myJob")
@@ -26,6 +32,7 @@ public class QuartzConfig {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "isol.mission.remote-enabled", havingValue = "false", matchIfMissing = true)
     public Trigger myJobTrigger() {
         return TriggerBuilder.newTrigger()
             .forJob(myJobDetail())
@@ -43,7 +50,9 @@ public class QuartzConfig {
         scheduler.setJobFactory(springBeanJobFactory());
 
         // Job과 Trigger를 스케줄러에 등록
-        scheduler.scheduleJob(myJobDetail(), myJobTrigger());
+        if (!missionRemote) {
+            scheduler.scheduleJob(myJobDetail(), myJobTrigger());
+        }
 
         // 스케줄러 시작
         scheduler.start();
