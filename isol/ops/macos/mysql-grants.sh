@@ -25,5 +25,6 @@ GRANT SELECT, INSERT, UPDATE ON isol_external.account TO 'isol_ledger'@'%';
 GRANT SELECT, INSERT ON isol_external.account_history TO 'isol_ledger'@'%';
 GRANT SELECT, INSERT, UPDATE ON isol_external.isol_account_transfer TO 'isol_ledger'@'%';
 GRANT SELECT, INSERT ON isol_external.isol_account_transfer_entry TO 'isol_ledger'@'%';
+GRANT SELECT, INSERT ON isol_external.isol_guardian_welcome_credit TO 'isol_ledger'@'%';
 SQL
 )

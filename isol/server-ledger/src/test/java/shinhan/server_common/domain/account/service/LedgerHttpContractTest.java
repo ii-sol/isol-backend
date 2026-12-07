@@ -2,6 +2,10 @@ package shinhan.server_common.domain.account.service;
 
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -35,14 +39,20 @@ class LedgerHttpContractTest {
     void schema() {
         jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("""
-                CREATE TABLE account (id INT AUTO_INCREMENT PRIMARY KEY, account_num VARCHAR(25) UNIQUE,
+                CREATE TABLE IF NOT EXISTS account (id INT AUTO_INCREMENT PRIMARY KEY, account_num VARCHAR(25) UNIQUE,
                 user_sn BIGINT NOT NULL, status INT NOT NULL, balance INT NOT NULL)
                 """);
         jdbc.execute("""
-                CREATE TABLE account_history (id INT AUTO_INCREMENT PRIMARY KEY, sender_account_num VARCHAR(25),
+                CREATE TABLE IF NOT EXISTS account_history (id INT AUTO_INCREMENT PRIMARY KEY, sender_account_num VARCHAR(25),
                 receiver_account_num VARCHAR(25), amount INT, message_code INT, sender_balance INT,
                 receiver_balance INT, create_date TIMESTAMP)
                 """);
+        jdbc.update("DELETE FROM isol_guardian_welcome_credit");
+        jdbc.update("DELETE FROM isol_account_transfer_entry");
+        jdbc.update("DELETE FROM isol_account_transfer");
+        jdbc.update("DELETE FROM account_history");
+        jdbc.update("DELETE FROM account");
+        jdbc.execute("ALTER TABLE account ALTER COLUMN id RESTART WITH 1");
     }
 
     @Test
@@ -54,6 +64,10 @@ class LedgerHttpContractTest {
         var remote = new RemoteAccountPosting(url, "local_ledger_http_contract_key");
         remote.open(new NewAccount(childNumber, 11, 1));
         remote.open(new NewAccount(parentNumber, 12, 3));
+        assertThat(jdbc.queryForList("SELECT balance FROM account ORDER BY user_sn", Integer.class))
+                .containsExactly(0, 5_000_000);
+        assertThat(jdbc.queryForObject("SELECT amount_won FROM isol_guardian_welcome_credit WHERE guardian_id = 12", Integer.class))
+                .isEqualTo(5_000_000);
         jdbc.update("UPDATE account SET balance = 900 WHERE user_sn = 12");
         var child = new AccountIdentity(1, childNumber, 11, 1);
         var parent = new AccountIdentity(2, parentNumber, 12, 3);
@@ -77,5 +91,43 @@ class LedgerHttpContractTest {
         assertThatThrownBy(() -> remote.post(lateAllowance)).isInstanceOfSatisfying(ResponseStatusException.class,
                 error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM account_history", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void existingGuardianKeepsTheirBalanceAndConcurrentCreditsAreAppliedOnce() throws Exception {
+        jdbc.update("INSERT INTO account (account_num, user_sn, status, balance) VALUES (?, 11, 1, 500), (?, 12, 3, 1200)",
+                childNumber, parentNumber);
+        var client = RestClient.create("http://127.0.0.1:" + port);
+        assertThat(welcomeCredit(client, 12, "invalid")).isEqualTo(401);
+        assertThat(welcomeCredit(client, 11, "local_ledger_http_contract_key")).isEqualTo(404);
+
+        var start = new CountDownLatch(1);
+        var requests = Executors.newFixedThreadPool(2);
+        try {
+            var first = requests.submit(() -> {
+                start.await();
+                return welcomeCredit(client, 12, "local_ledger_http_contract_key");
+            });
+            var second = requests.submit(() -> {
+                start.await();
+                return welcomeCredit(client, 12, "local_ledger_http_contract_key");
+            });
+            start.countDown();
+            assertThat(first.get(10, TimeUnit.SECONDS)).isEqualTo(204);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(204);
+        } finally {
+            requests.shutdownNow();
+        }
+
+        assertThat(jdbc.queryForList("SELECT balance FROM account ORDER BY user_sn", Integer.class))
+                .containsExactly(500, 5_001_200);
+        assertThat(jdbc.queryForList("SELECT balance_after_won FROM isol_guardian_welcome_credit", Integer.class))
+                .containsExactly(5_001_200);
+    }
+
+    private int welcomeCredit(RestClient client, long guardianId, String key) {
+        return client.post().uri("/internal/account/v1/guardian-welcome-credits")
+                .header(AccountServiceCredential.HEADER, key).body(Map.of("guardianId", guardianId))
+                .exchange((request, response) -> response.getStatusCode().value());
     }
 }

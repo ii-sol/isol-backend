@@ -38,5 +38,18 @@ public class AccountHistoryFindAllResponse {
                 .build();
     }
 
+    public static AccountHistoryFindAllResponse welcomeCredit(int accountId, int amount, int balanceAfter,
+                                                               LocalDateTime creditedAt) {
+        return AccountHistoryFindAllResponse.builder()
+                .id(-accountId)
+                .direction(Direction.CREDIT)
+                .senderName("iSOL")
+                .amount(amount)
+                .messageCode(7)
+                .receiverBalance(balanceAfter)
+                .createDate(creditedAt)
+                .build();
+    }
+
     public enum Direction { DEBIT, CREDIT }
 }

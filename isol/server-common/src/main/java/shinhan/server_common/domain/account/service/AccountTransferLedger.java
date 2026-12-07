@@ -32,6 +32,7 @@ import static shinhan.server_common.domain.account.service.AccountPosting.*;
 @Component
 class AccountTransferLedger implements AccountPosting {
     private static final ZoneId ACCOUNT_HISTORY_ZONE = ZoneId.of("Asia/Seoul");
+    private static final int GUARDIAN_WELCOME_WON = 5_000_000;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -136,8 +137,49 @@ class AccountTransferLedger implements AccountPosting {
 
     @Override
     public void open(NewAccount account) {
+        if (account.status() == AccountTransferService.PARENT_SPENDING) {
+            transaction.executeWithoutResult(ignored -> {
+                insertAccount(account);
+                applyGuardianWelcomeCredit(account.owner());
+            });
+            return;
+        }
+        insertAccount(account);
+    }
+
+    private void insertAccount(NewAccount account) {
         jdbc.update("INSERT INTO account (account_num, user_sn, status, balance) VALUES (?, ?, ?, 0)",
                 account.accountNumber(), account.owner(), account.status());
+    }
+
+    void creditGuardianWelcome(long guardianId) {
+        transaction.executeWithoutResult(ignored -> applyGuardianWelcomeCredit(guardianId));
+    }
+
+    private void applyGuardianWelcomeCredit(long guardianId) {
+        var account = account(guardianId, AccountTransferService.PARENT_SPENDING);
+        var locked = lock(account.id());
+        if (!locked.identity().equals(account.identity())) throw missing();
+        if (!jdbc.queryForList("SELECT account_id FROM isol_guardian_welcome_credit WHERE guardian_id = ?",
+                Integer.class, guardianId).isEmpty()) return;
+        if (locked.balance() < 0 || locked.balance() > Integer.MAX_VALUE - GUARDIAN_WELCOME_WON) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "가입 지원금을 지급할 계좌의 잔액을 확인해 주세요.");
+        }
+        int balance = locked.balance() + GUARDIAN_WELCOME_WON;
+        var creditedAt = LocalDateTime.ofInstant(clock.instant(), ACCOUNT_HISTORY_ZONE);
+        jdbc.update("""
+                INSERT INTO isol_guardian_welcome_credit (guardian_id, account_id, amount_won, balance_after_won, credited_at)
+                VALUES (?, ?, ?, ?, ?)
+                """, guardianId, locked.id(), GUARDIAN_WELCOME_WON, balance, creditedAt);
+        jdbc.update("UPDATE account SET balance = ? WHERE id = ?", balance, locked.id());
+    }
+
+    Optional<WelcomeCredit> guardianWelcomeHistory(long guardianId, int accountId, LocalDateTime start, LocalDateTime end) {
+        return jdbc.query("""
+                SELECT amount_won, balance_after_won, credited_at FROM isol_guardian_welcome_credit
+                WHERE guardian_id = ? AND account_id = ? AND credited_at >= ? AND credited_at < ?
+                """, (row, index) -> new WelcomeCredit(row.getInt("amount_won"), row.getInt("balance_after_won"),
+                row.getObject("credited_at", LocalDateTime.class)), guardianId, accountId, start, end).stream().findFirst();
     }
 
     private Posted move(AccountIdentity from, AccountIdentity to, int amount, int messageCode, LocalDate dueDate) {
@@ -220,4 +262,5 @@ class AccountTransferLedger implements AccountPosting {
 
     private static class KeyClaimed extends RuntimeException {}
     private record Posted(Balances balances, Instant time) {}
+    record WelcomeCredit(int amount, int balanceAfter, LocalDateTime creditedAt) {}
 }

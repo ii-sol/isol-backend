@@ -17,7 +17,8 @@ class AccountSchemaConfiguration {
         var initializer = new DataSourceInitializer();
         initializer.setDataSource(dataSource);
         initializer.setDatabasePopulator(new ResourceDatabasePopulator(
-                new ClassPathResource("db/account/V1__transfer_receipts.sql")));
+                new ClassPathResource("db/account/V1__transfer_receipts.sql"),
+                new ClassPathResource("db/account/V2__guardian_welcome_credit.sql")));
         return initializer;
     }
 }

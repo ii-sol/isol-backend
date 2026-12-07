@@ -58,6 +58,13 @@ class AccountWriterController {
         ledger.open(command);
     }
 
+    @PostMapping("/guardian-welcome-credits")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    void creditGuardianWelcome(@RequestBody WelcomeCreditCommand command) {
+        if (command.guardianId() < 1) throw badInput();
+        ledger.creditGuardianWelcome(command.guardianId());
+    }
+
     @ExceptionHandler(CustomException.class)
     ResponseEntity<Failure> businessError(CustomException error) {
         var code = error.getErrorCode();
@@ -96,4 +103,5 @@ class AccountWriterController {
     }
 
     record Failure(String code, String message) {}
+    record WelcomeCreditCommand(long guardianId) {}
 }

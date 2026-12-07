@@ -12,6 +12,7 @@ import shinhan.server_common.global.utils.account.AccountUtils;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
@@ -23,6 +24,7 @@ public class AccountService {
     private final AccountTransferService transfers;
     private final AccountAccess access;
     private final AccountPosting posting;
+    private final AccountTransferLedger ledger;
 
     //계좌 생성하기
     public void createAccount(Long serialNumber, String phoneNumber, Integer status){
@@ -57,7 +59,14 @@ public class AccountService {
                             return AccountHistoryFindAllResponse.of(history, senderName, recieverName, findAccount.getAccountNum());
                         }
                 ).toList();
-        return findAccountHistories;
+        if (status != AccountTransferService.PARENT_SPENDING) return findAccountHistories;
+        return ledger.guardianWelcomeHistory(serialNumber, findAccount.getId(), startDateTime, end.plusDays(1).atStartOfDay())
+                .<List<AccountHistoryFindAllResponse>>map(credit -> {
+                    var history = new ArrayList<>(findAccountHistories);
+                    history.add(AccountHistoryFindAllResponse.welcomeCredit(findAccount.getId(), credit.amount(),
+                            credit.balanceAfter(), credit.creditedAt()));
+                    return history;
+                }).orElse(findAccountHistories);
     }
 
     // 이체하기
