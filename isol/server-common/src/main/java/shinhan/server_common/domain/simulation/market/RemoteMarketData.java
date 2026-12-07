@@ -7,12 +7,14 @@ import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
@@ -25,7 +27,7 @@ import shinhan.server_common.domain.simulation.market.MeritzMarketData.*;
 @Primary
 @Profile("!market-service")
 @ConditionalOnProperty(name = "isol.market.service.url")
-class RemoteMarketData implements MarketData {
+class RemoteMarketData implements MarketData, InstrumentLogoData {
     private static final String INSTRUMENTS = "/api/v2/market/instruments";
     private final RestClient client;
     private final ObjectMapper mapper;
@@ -52,6 +54,27 @@ class RemoteMarketData implements MarketData {
     @Override
     public Instrument instrument(String id) {
         return get(uri -> uri.path(INSTRUMENTS).pathSegment("{id}").build(id), Instrument.class);
+    }
+
+    @Override
+    public Optional<byte[]> logo(String id) {
+        try {
+            return client.get().uri(uri -> uri.path(INSTRUMENTS).pathSegment("{id}", "logo").build(id))
+                    .accept(MediaType.IMAGE_PNG).exchange((request, response) -> {
+                        if (response.getStatusCode().value() == 404) return Optional.empty();
+                        if (response.getStatusCode().value() != 200
+                                || !MediaType.IMAGE_PNG.isCompatibleWith(response.getHeaders().getContentType())) {
+                            throw MeritzReadClient.unavailable("종목 로고를 잠시 불러올 수 없어요.");
+                        }
+                        byte[] image = response.getBody().readNBytes(MAX_IMAGE_BYTES + 1);
+                        if (!InstrumentLogoData.isPng(image)) {
+                            throw MeritzReadClient.unavailable("종목 로고를 확인할 수 없어요.");
+                        }
+                        return Optional.of(image);
+                    });
+        } catch (RestClientException error) {
+            throw MeritzReadClient.unavailable("종목 로고를 잠시 불러올 수 없어요.");
+        }
     }
 
     @Override
