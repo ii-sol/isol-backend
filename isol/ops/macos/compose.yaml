@@ -131,6 +131,7 @@ services:
 
   market:
     <<: *java
+    networks: [market_internal, market_egress]
     environment:
       TZ: Asia/Seoul
       JAVA_TOOL_OPTIONS: -Xms64m -Xmx192m -XX:ActiveProcessorCount=2
@@ -146,7 +147,7 @@ services:
 
   child:
     <<: *java
-    networks: [default, ledger_internal]
+    networks: [default, ledger_internal, market_internal]
     depends_on:
       mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -160,7 +161,7 @@ services:
 
   parent:
     <<: *java
-    networks: [default, ledger_internal]
+    networks: [default, ledger_internal, market_internal]
     depends_on:
       mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -203,6 +204,9 @@ networks:
     internal: true
   ledger_storage:
     internal: true
+  market_internal:
+    internal: true
+  market_egress: {}
   tunnel_ingress:
     ipam:
       config:
