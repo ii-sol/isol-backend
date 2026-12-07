@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +24,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
+import shinhan.server_common.domain.account.dto.AccountHistoryFindAllResponse.Direction;
 import shinhan.server_common.domain.account.service.AccountPayments.Receipt;
 import shinhan.server_common.global.exception.CustomException;
 import shinhan.server_common.global.exception.ErrorCode;
@@ -30,9 +32,10 @@ import shinhan.server_common.global.exception.ErrorCode;
 import static shinhan.server_common.domain.account.service.AccountPosting.*;
 
 @Component
-class AccountTransferLedger implements AccountPosting {
+class AccountTransferLedger implements AccountPosting, AccountReader {
     private static final ZoneId ACCOUNT_HISTORY_ZONE = ZoneId.of("Asia/Seoul");
     private static final int GUARDIAN_WELCOME_WON = 5_000_000;
+    static final int MISSION_REWARD = 8;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -52,6 +55,37 @@ class AccountTransferLedger implements AccountPosting {
 
     AccountRow account(long owner, int status) {
         return findAccount(owner, status).orElseThrow(AccountTransferLedger::missing);
+    }
+
+    @Override
+    public Balance balance(long owner, int status) {
+        var account = account(owner, status);
+        return new Balance(account.number(), account.balance());
+    }
+
+    @Override
+    public History history(long owner, int status, YearMonth month) {
+        var account = account(owner, status);
+        var start = month.atDay(1).atStartOfDay();
+        var end = month.plusMonths(1).atDay(1).atStartOfDay();
+        String number = account.number();
+        var entries = jdbc.query("""
+                SELECT h.id, h.sender_account_num, h.amount, h.message_code, h.sender_balance, h.receiver_balance,
+                       h.create_date, sender.user_sn AS sender_id, receiver.user_sn AS receiver_id
+                FROM account_history h
+                LEFT JOIN account sender ON sender.account_num = h.sender_account_num
+                LEFT JOIN account receiver ON receiver.account_num = h.receiver_account_num
+                WHERE (h.sender_account_num = ? OR h.receiver_account_num = ?)
+                  AND h.create_date >= ? AND h.create_date < ?
+                ORDER BY h.id
+                """, (row, index) -> readHistory(row, number), number, number, start, end);
+        var welcome = status == AccountTransferService.PARENT_SPENDING
+                ? guardianWelcomeHistory(owner, account.id(), start, end)
+                    .map(credit -> new AccountReader.WelcomeCredit(account.id(), credit.amount(),
+                            credit.balanceAfter(), credit.creditedAt()))
+                    .orElse(null)
+                : null;
+        return new History(entries, welcome);
     }
 
     Optional<AccountRow> findAccount(long owner, int status) {
@@ -86,6 +120,22 @@ class AccountTransferLedger implements AccountPosting {
                 FROM isol_account_transfer WHERE actor_id = ? AND operation = ? AND id = ?
                 """, this::readTransfer, actor, operation, id).stream().findFirst().map(TransferRow::receipt)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "송금 결과를 찾을 수 없어요."));
+    }
+
+    @Override
+    public Receipt transferReceipt(long actor, String id) {
+        return receipt(actor, Operation.TRANSFER.name(), id);
+    }
+
+    Receipt payMissionReward(long missionId, long parentId, long childId, int amountWon, String receiverName) {
+        String key = AccountTransferService.requestKey("mission:reward:" + missionId);
+        String fingerprint = AccountTransferService.hash(childId + ":" + amountWon + ":" + MISSION_REWARD);
+        var previous = findCommitted(parentId, Operation.PAYOUT.name(), key);
+        if (previous.isPresent()) return previous.get().requireSameRequest(fingerprint);
+        var parent = account(parentId, AccountTransferService.PARENT_SPENDING);
+        var child = account(childId, AccountTransferService.CHILD_SPENDING);
+        return post(new Posting(parentId, Operation.PAYOUT, key, fingerprint, parent.identity(), child.identity(),
+                receiverName, amountWon, MISSION_REWARD));
     }
 
     @Override
@@ -244,6 +294,16 @@ class AccountTransferLedger implements AccountPosting {
         }
         return new AccountRow(row.getInt("id"), row.getString("account_num"), row.getLong("user_sn"),
                 row.getInt("status"), balance);
+    }
+
+    private static HistoryEntry readHistory(ResultSet row, String number) throws SQLException {
+        Long senderId = row.getObject("sender_id", Long.class);
+        Long receiverId = row.getObject("receiver_id", Long.class);
+        if (senderId == null || receiverId == null) throw missing();
+        Direction direction = number.equals(row.getString("sender_account_num")) ? Direction.DEBIT : Direction.CREDIT;
+        return new HistoryEntry(row.getInt("id"), direction, senderId, receiverId, row.getInt("amount"),
+                row.getInt("message_code"), row.getInt("sender_balance"), row.getInt("receiver_balance"),
+                row.getObject("create_date", LocalDateTime.class));
     }
 
     private TransferRow readTransfer(ResultSet row, int index) throws SQLException {

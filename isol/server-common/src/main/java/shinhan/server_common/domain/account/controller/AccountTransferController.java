@@ -2,6 +2,7 @@ package shinhan.server_common.domain.account.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.net.URI;
+import java.util.List;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -13,10 +14,12 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.service.AccountPayments.Receipt;
 import shinhan.server_common.domain.account.service.AccountTransferService;
+import shinhan.server_common.domain.account.service.AccountTransferService.FamilyRecipient;
 import shinhan.server_common.domain.account.service.AccountTransferService.Recipient;
 import shinhan.server_common.global.exception.AuthException;
 import shinhan.server_common.global.exception.CustomException;
@@ -40,6 +43,11 @@ class AccountTransferController {
         return ApiUtils.success(transfers.recipient(actor(), input.receiverAccountNum()));
     }
 
+    @GetMapping("/family-transfer-recipients")
+    ApiResult<List<FamilyRecipient>> familyRecipients(@RequestParam("sendStatus") int status) throws AuthException {
+        return ApiUtils.success(transfers.familyRecipients(actor(), status));
+    }
+
     @PostMapping("/transfers")
     ResponseEntity<ApiResult<Receipt>> transfer(
             @RequestBody TransferRequest input,
@@ -48,8 +56,16 @@ class AccountTransferController {
         if (!isInteger(input.sendStatus()) || !isInteger(input.amountWon())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "출금 계좌와 원 단위 송금 금액을 확인해주세요.");
         }
-        var receipt = transfers.transfer(actor, input.sendStatus().intValue(), input.receiverAccountNum(),
-                input.amountWon().intValue(), key);
+        boolean manual = input.receiverAccountNum() != null;
+        boolean family = input.familyRecipientId() != null && !input.familyRecipientId().isNull();
+        if (manual == family || family && !input.familyRecipientId().isTextual()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "받는 계좌 또는 가족을 하나만 선택해주세요.");
+        }
+        int status = input.sendStatus().intValue();
+        int amount = input.amountWon().intValue();
+        var receipt = family
+                ? transfers.transferToFamily(actor, status, input.familyRecipientId().textValue(), amount, key)
+                : transfers.transfer(actor, status, input.receiverAccountNum(), amount, key);
         return ResponseEntity.created(URI.create("/api/v2/transfers/" + receipt.id())).body(ApiUtils.success(receipt));
     }
 
@@ -100,5 +116,5 @@ class AccountTransferController {
     }
 
     record RecipientRequest(String receiverAccountNum) {}
-    record TransferRequest(JsonNode sendStatus, String receiverAccountNum, JsonNode amountWon) {}
+    record TransferRequest(JsonNode sendStatus, String receiverAccountNum, JsonNode familyRecipientId, JsonNode amountWon) {}
 }

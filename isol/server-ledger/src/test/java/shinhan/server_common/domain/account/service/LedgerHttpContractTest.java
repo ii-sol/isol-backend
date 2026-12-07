@@ -1,7 +1,14 @@
 package shinhan.server_common.domain.account.service;
 
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -19,19 +26,27 @@ import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.account_writer.LedgerApplication;
+import shinhan.server_common.domain.account.dto.AccountHistoryFindAllResponse.Direction;
+import shinhan.server_common.domain.account.service.AccountPayments.Receipt;
+import shinhan.server_common.global.exception.CustomException;
+import shinhan.server_common.global.exception.ErrorCode;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 import static shinhan.server_common.domain.account.service.AccountPosting.*;
+import static shinhan.server_common.domain.account.service.AccountServiceCredential.*;
 import static shinhan.server_common.domain.account.service.AccountTransferService.hash;
 
 @SpringBootTest(classes = LedgerApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"spring.profiles.active=account-writer", "isol.account.writer.enabled=true", "server.address=127.0.0.1",
                 "isol.account.writer.db.url=jdbc:h2:mem:ledger-http;MODE=MySQL;DB_CLOSE_DELAY=-1",
                 "isol.account.writer.db.username=sa", "isol.account.service.key=local_ledger_http_contract_key",
+                "isol.account.reward.key=local_mission_reward_contract_key",
                 "isol.account.initialize-schema=true"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LedgerHttpContractTest {
@@ -113,6 +128,155 @@ class LedgerHttpContractTest {
         assertThatThrownBy(() -> new RemoteAccountPosting("http://127.0.0.1:" + port, "local_ledger_http_contract_key", "ledger", sslBundles))
                 .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires an HTTPS origin");
     }
+
+    @Test
+    void readsOwnedBalancesHistoryAndTransferReceiptsThroughTheLedger() {
+        String url = "http://127.0.0.1:" + port;
+        var remote = new RemoteAccountPosting(url, "local_ledger_http_contract_key", "", sslBundles);
+        var reader = new RemoteAccountReader(remote);
+        int unsigned = RestClient.create(url).get().uri("/internal/account/v1/balances?owner=11&status=1")
+                .exchange((request, response) -> response.getStatusCode().value());
+        assertThat(unsigned).isEqualTo(401);
+        remote.open(new NewAccount(childNumber, 11, 1));
+        remote.open(new NewAccount(parentNumber, 12, 3));
+        assertThat(reader.balance(12, 3)).isEqualTo(new AccountReader.Balance(parentNumber, 5_000_000));
+        assertThatThrownBy(() -> reader.balance(11, 3))
+                .isInstanceOfSatisfying(CustomException.class,
+                        error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.NOT_FOUND_ACCOUNT));
+
+        var child = new AccountIdentity(1, childNumber, 11, 1);
+        var parent = new AccountIdentity(2, parentNumber, 12, 3);
+        var transfer = remote.post(new Posting(12, Operation.TRANSFER, hash("transfer"), hash("transfer-body"),
+                parent, child, "테스트", 300, 1));
+        assertThat(reader.transferReceipt(12, transfer.id())).isEqualTo(transfer);
+        assertThatThrownBy(() -> reader.transferReceipt(11, transfer.id()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+
+        LocalDateTime posted = LocalDateTime.ofInstant(Instant.parse(transfer.createdAt()), ZoneId.of("Asia/Seoul"));
+        var period = YearMonth.from(posted);
+        var history = reader.history(12, 3, period);
+        assertThat(history.entries()).singleElement().satisfies(entry -> {
+            assertThat(entry.direction()).isEqualTo(Direction.DEBIT);
+            assertThat(entry.senderId()).isEqualTo(12);
+            assertThat(entry.receiverId()).isEqualTo(11);
+            assertThat(entry.amount()).isEqualTo(300);
+            assertThat(entry.senderBalance()).isEqualTo(4_999_700);
+            assertThat(entry.createDate()).isCloseTo(posted, within(2, ChronoUnit.MILLIS));
+        });
+        assertThat(history.welcomeCredit()).isNotNull();
+        assertThat(history.welcomeCredit().amount()).isEqualTo(5_000_000);
+        assertThat(reader.history(11, 1, period).entries()).singleElement()
+                .satisfies(entry -> assertThat(entry.direction()).isEqualTo(Direction.CREDIT));
+
+        jdbc.update("""
+                INSERT INTO account_history
+                    (sender_account_num, receiver_account_num, amount, message_code, sender_balance, receiver_balance, create_date)
+                VALUES (?, ?, 50, 1, 4000, 600, ?), (?, ?, 60, 1, 5000, 700, ?)
+                """, parentNumber, childNumber, LocalDateTime.parse("2024-02-29T23:59:59.999999"),
+                parentNumber, childNumber, LocalDateTime.parse("2024-03-01T00:00:00"));
+        var february = reader.history(12, 3, YearMonth.of(2024, 2));
+        assertThat(february.entries()).singleElement().satisfies(entry -> assertThat(entry.amount()).isEqualTo(50));
+        assertThat(february.welcomeCredit()).isNull();
+    }
+
+    @Test
+    void missingReadRoutesInAnOlderLedgerReportServiceUnavailability() throws Exception {
+        var oldLedger = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        oldLedger.createContext("/", exchange -> {
+            byte[] response = "{\"status\":404,\"error\":\"Not Found\"}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", MediaType.APPLICATION_JSON_VALUE);
+            exchange.sendResponseHeaders(404, response.length);
+            try (var stream = exchange.getResponseBody()) {
+                stream.write(response);
+            }
+        });
+        oldLedger.start();
+        try {
+            var remote = new RemoteAccountPosting("http://127.0.0.1:" + oldLedger.getAddress().getPort(),
+                    "local_ledger_http_contract_key", "", sslBundles);
+            assertThatThrownBy(() -> new RemoteAccountReader(remote).balance(11, 1))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        } finally {
+            oldLedger.stop(0);
+        }
+    }
+
+    @Test
+    void paysMissionRewardOnceWithDedicatedAuthorization() throws Exception {
+        String url = "http://127.0.0.1:" + port;
+        var remote = new RemoteAccountPosting(url, "local_ledger_http_contract_key", "", sslBundles);
+        remote.open(new NewAccount(childNumber, 11, 1));
+        remote.open(new NewAccount(parentNumber, 12, 3));
+        jdbc.update("UPDATE account SET balance = 150 WHERE user_sn = 12");
+        var command = new MissionReward(77, 12, 11, 100, "테스트");
+
+        var accountClient = RestClient.builder().baseUrl(url).defaultHeader(HEADER, "local_ledger_http_contract_key").build();
+        var rewardClient = RestClient.builder().baseUrl(url)
+                .defaultHeader(MISSION_REWARD_HEADER, "local_mission_reward_contract_key").build();
+        int wrongRewardKey = accountClient.post().uri(MISSION_REWARD_PATH).contentType(MediaType.APPLICATION_JSON)
+                .body(command).exchange((request, response) -> response.getStatusCode().value());
+        int rewardKeyOnWriter = rewardClient.post().uri("/internal/account/v1/accounts")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(new NewAccount(childNumber, 11, 1)).exchange((request, response) -> response.getStatusCode().value());
+        int rewardKeyOnReader = rewardClient.get().uri("/internal/account/v1/balances?owner=11&status=1")
+                .exchange((request, response) -> response.getStatusCode().value());
+        assertThat(wrongRewardKey).isEqualTo(401);
+        assertThat(rewardKeyOnWriter).isEqualTo(401);
+        assertThat(rewardKeyOnReader).isEqualTo(401);
+        int fraction = rewardClient.post().uri(MISSION_REWARD_PATH).contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("missionId", 77, "parentId", 12, "childId", 11, "amountWon", 100.5, "receiverName", "테스트"))
+                .exchange((request, response) -> response.getStatusCode().value());
+        assertThat(fraction).isEqualTo(400);
+
+        var start = new CountDownLatch(1);
+        var requests = Executors.newFixedThreadPool(2);
+        Receipt paid;
+        try {
+            var first = requests.submit(() -> {
+                start.await();
+                return sendReward(rewardClient, command);
+            });
+            var second = requests.submit(() -> {
+                start.await();
+                return sendReward(rewardClient, command);
+            });
+            start.countDown();
+            paid = first.get(10, TimeUnit.SECONDS);
+            assertThat(second.get(10, TimeUnit.SECONDS)).isEqualTo(paid);
+        } finally {
+            requests.shutdownNow();
+        }
+        assertThat(paid.amountWon()).isEqualTo(100);
+        assertThat(jdbc.queryForList("SELECT balance FROM account ORDER BY user_sn", Integer.class))
+                .containsExactly(100, 50);
+        assertThat(jdbc.queryForList("SELECT message_code FROM account_history", Integer.class)).containsExactly(8);
+        var changed = new MissionReward(77, 12, 11, 101, "테스트");
+        int changedStatus = rewardClient.post().uri(MISSION_REWARD_PATH).contentType(MediaType.APPLICATION_JSON)
+                .body(changed).exchange((request, response) -> response.getStatusCode().value());
+        assertThat(changedStatus).isEqualTo(409);
+
+        var pending = new MissionReward(78, 12, 11, 100, "테스트");
+        var rejected = rewardClient.post().uri(MISSION_REWARD_PATH).contentType(MediaType.APPLICATION_JSON)
+                .body(pending).exchange((request, response) -> {
+                    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    return response.bodyTo(AccountWriterController.Failure.class);
+                });
+        assertThat(rejected.code()).isEqualTo("INSUFFICIENT_BALANCE");
+        jdbc.update("UPDATE account SET balance = 100 WHERE user_sn = 12");
+        var retried = sendReward(rewardClient, pending);
+        assertThat(retried.status()).isEqualTo("SUCCEEDED");
+        assertThat(retried.id()).isNotEqualTo(paid.id());
+        assertThat(jdbc.queryForList("SELECT message_code FROM account_history", Integer.class)).containsExactly(8, 8);
+    }
+
+    private static Receipt sendReward(RestClient client, MissionReward command) {
+        return client.post().uri(MISSION_REWARD_PATH).contentType(MediaType.APPLICATION_JSON)
+                .body(command).retrieve().body(Receipt.class);
+    }
+
+    private record MissionReward(long missionId, long parentId, long childId, int amountWon, String receiverName) {}
 
     @Test
     void createsAnAccountAndSignupCreditOnceWithConcurrentRequests() throws Exception {

@@ -1,13 +1,21 @@
 package shinhan.server_common.domain.account.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import java.time.DateTimeException;
+import java.time.YearMonth;
+import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,6 +23,7 @@ import shinhan.server_common.domain.account.service.AccountPayments.Receipt;
 import shinhan.server_common.global.exception.CustomException;
 
 import static shinhan.server_common.domain.account.service.AccountPosting.*;
+import static shinhan.server_common.domain.account.service.AccountServiceCredential.MISSION_REWARD_AUTHORIZED;
 
 @RestController
 @Profile("account-writer")
@@ -25,6 +34,31 @@ class AccountWriterController {
 
     AccountWriterController(AccountTransferLedger ledger) {
         this.ledger = ledger;
+    }
+
+    @GetMapping("/balances")
+    AccountReader.Balance balance(@RequestParam("owner") long owner, @RequestParam("status") int status) {
+        if (owner < 1) throw invalidRead();
+        return ledger.balance(owner, status);
+    }
+
+    @GetMapping("/history")
+    AccountReader.History history(@RequestParam("owner") long owner, @RequestParam("status") int status,
+                                  @RequestParam("year") int year, @RequestParam("month") int month) {
+        if (owner < 1) throw invalidRead();
+        YearMonth period;
+        try {
+            period = YearMonth.of(year, month);
+        } catch (DateTimeException invalidDate) {
+            throw invalidRead();
+        }
+        return ledger.history(owner, status, period);
+    }
+
+    @GetMapping("/transfer-receipts/{id}")
+    Receipt transferReceipt(@PathVariable("id") UUID id, @RequestParam("actor") long actor) {
+        if (actor < 1) throw invalidRead();
+        return ledger.transferReceipt(actor, id.toString());
     }
 
     @PostMapping("/postings")
@@ -65,6 +99,24 @@ class AccountWriterController {
         ledger.creditGuardianWelcome(command.guardianId());
     }
 
+    @PostMapping("/mission-rewards")
+    Receipt payMissionReward(
+            @RequestAttribute(name = MISSION_REWARD_AUTHORIZED, required = false) Boolean missionAuthorized,
+            @RequestBody MissionRewardCommand command) {
+        if (!Boolean.TRUE.equals(missionAuthorized)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "미션 보상 호출 권한을 확인해주세요.");
+        }
+        var amount = command.amountWon();
+        if (command.missionId() < 1 || command.parentId() < 1 || command.childId() < 1
+                || command.parentId() == command.childId()
+                || amount == null || !amount.isIntegralNumber() || !amount.canConvertToInt() || amount.intValue() < 1
+                || command.receiverName() == null || command.receiverName().isBlank() || command.receiverName().length() > 255) {
+            throw badInput();
+        }
+        return ledger.payMissionReward(command.missionId(), command.parentId(), command.childId(), amount.intValue(),
+                command.receiverName());
+    }
+
     @ExceptionHandler(CustomException.class)
     ResponseEntity<Failure> businessError(CustomException error) {
         var code = error.getErrorCode();
@@ -102,6 +154,11 @@ class AccountWriterController {
         return new ResponseStatusException(HttpStatus.BAD_REQUEST, "원장 명령 형식을 확인해주세요.");
     }
 
+    private static ResponseStatusException invalidRead() {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, "원장 조회 조건을 확인해주세요.");
+    }
+
     record Failure(String code, String message) {}
     record WelcomeCreditCommand(long guardianId) {}
+    record MissionRewardCommand(long missionId, long parentId, long childId, JsonNode amountWon, String receiverName) {}
 }

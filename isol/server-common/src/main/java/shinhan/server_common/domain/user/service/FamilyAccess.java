@@ -1,8 +1,10 @@
 package shinhan.server_common.domain.user.service;
 
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
+import shinhan.server_common.domain.user.dto.FamilyInfoInterface;
 import shinhan.server_common.domain.user.entity.Child;
 import shinhan.server_common.domain.user.entity.Family;
 import shinhan.server_common.domain.user.repository.ChildRepository;
@@ -23,6 +25,14 @@ public class FamilyAccess {
 
     public Child requireChild(long childId) {
         return children.findBySerialNum(childId).orElseThrow(FamilyAccess::denied);
+    }
+
+    public List<FamilyInfoInterface> linkedParents(long childId) {
+        return families.findParentsInfo(childId);
+    }
+
+    public List<FamilyInfoInterface> linkedChildren(long parentId) {
+        return families.findChildInfo(parentId);
     }
 
     public Family requireLinkedParent(long parentId, long childId) {

@@ -20,7 +20,7 @@ import static org.mockito.Mockito.when;
 class AccountProvisioningTest {
     private final AccountPosting writer = mock(AccountPosting.class);
     private final AccountTransferLedger ledger = mock(AccountTransferLedger.class);
-    private final AccountService accounts = new AccountService(null, null, null, null, writer, ledger);
+    private final AccountService accounts = new AccountService(null, null, writer, ledger, ledger);
 
     @Test
     void keepsBothExistingAccountsWithoutCallingTheWriterAfterAPhoneChange() {

@@ -20,6 +20,7 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.service.AccountPayments.Receipt;
+import shinhan.server_common.domain.user.dto.FamilyInfoInterface;
 import shinhan.server_common.domain.user.entity.Child;
 import shinhan.server_common.domain.user.entity.Family;
 import shinhan.server_common.domain.user.entity.Parents;
@@ -99,6 +100,46 @@ class AccountTransferServiceTest {
         assertThat(jdbc.queryForList("""
                 SELECT amount_delta_won FROM isol_account_transfer_entry WHERE transfer_id = ? ORDER BY amount_delta_won
                 """, Integer.class, result.id())).containsExactly(-250, 250);
+    }
+
+    @Test
+    void recommendsOnlyFamilyMembersWithTheRightSpendingAccount() {
+        var guardians = List.of(member(12, "엄마"), member(15, "아빠"));
+        var children = List.of(member(11, "김테스트"));
+        when(access.familyRecipients(11, 1)).thenReturn(guardians);
+        when(access.familyRecipients(12, 3)).thenReturn(children);
+
+        assertThat(service.familyRecipients(11, 1))
+                .containsExactly(new AccountTransferService.FamilyRecipient("12", "엄마", "270-••••-••••-03", 2));
+        assertThat(service.familyRecipients(12, 3))
+                .containsExactly(new AccountTransferService.FamilyRecipient("11", "김테스트", "270-••••-••••-01", 2));
+    }
+
+    @Test
+    void rechecksFamilyForNewTransfersAndReplaysACommittedTransferEvenAfterUnlinking() {
+        var fromChild = service.transferToFamily(11, 1, "12", 250, "to-guardian");
+        var fromParent = service.transferToFamily(12, 3, "11", 400, "to-child");
+
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(access).requireLinkedParent(12, 11);
+        assertThat(service.transferToFamily(12, 3, "11", 400, "to-child")).isEqualTo(fromParent);
+        assertThat(service.transferToFamily(11, 1, "12", 250, "to-guardian")).isEqualTo(fromChild);
+        assertThatThrownBy(() -> service.transferToFamily(11, 1, "12", 250, "new-after-unlink"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> service.transfer(12, 3, CHILD_ACCOUNT, 400, "to-child"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(balance(11)).isEqualTo(1_150);
+        assertThat(balance(12)).isEqualTo(2_850);
+        assertThat(history()).isEqualTo(2);
+    }
+
+    private static FamilyInfoInterface member(long id, String name) {
+        var member = mock(FamilyInfoInterface.class);
+        when(member.getSn()).thenReturn(id);
+        when(member.getName()).thenReturn(name);
+        when(member.getProfileId()).thenReturn(2);
+        return member;
     }
 
     @Test

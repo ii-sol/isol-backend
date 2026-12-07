@@ -27,7 +27,7 @@ import shinhan.server_common.global.exception.ErrorCode;
 class RemoteAccountPosting implements AccountPosting {
     private static final String PATH = "/internal/account/v1";
     private final RestClient client;
-    private final RestClient accountOpeningClient;
+    private final RestClient shortTimeoutClient;
 
     RemoteAccountPosting(@Value("${isol.account.service.url}") String origin,
                          @Value("${isol.account.service.key:}") String key,
@@ -49,7 +49,7 @@ class RemoteAccountPosting implements AccountPosting {
         }
         var transport = http.build();
         client = client(origin, key, transport, Duration.ofSeconds(4));
-        accountOpeningClient = client(origin, key, transport, Duration.ofSeconds(2));
+        shortTimeoutClient = client(origin, key, transport, Duration.ofSeconds(2));
     }
 
     private static RestClient client(String origin, String key, HttpClient http, Duration timeout) {
@@ -71,7 +71,28 @@ class RemoteAccountPosting implements AccountPosting {
 
     @Override
     public void open(NewAccount account) {
-        send(accountOpeningClient, "/accounts", account, Void.class);
+        send(shortTimeoutClient, "/accounts", account, Void.class);
+    }
+
+    <T> T read(String operation, Class<T> type, Object... parameters) {
+        try {
+            return shortTimeoutClient.get().uri(PATH + operation, parameters).exchange((request, response) -> {
+                var status = HttpStatus.resolve(response.getStatusCode().value());
+                if (status == HttpStatus.OK) {
+                    T body = response.bodyTo(type);
+                    if (body != null) return body;
+                }
+                if (status == HttpStatus.BAD_REQUEST || status == HttpStatus.NOT_FOUND || status == HttpStatus.CONFLICT) {
+                    JsonNode detail = response.bodyTo(JsonNode.class);
+                    if (detail != null && detail.hasNonNull("message")) {
+                        throw rejected(status, detail);
+                    }
+                }
+                throw readUnavailable();
+            });
+        } catch (RestClientException unavailable) {
+            throw readUnavailable();
+        }
     }
 
     private static <T> T send(RestClient client, String operation, Object command, Class<T> type) {
@@ -112,5 +133,10 @@ class RemoteAccountPosting implements AccountPosting {
 
     private static ResponseStatusException unavailable() {
         return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "원장 이체 결과를 확인하지 못했어요.");
+    }
+
+    private static ResponseStatusException readUnavailable() {
+        return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                "계좌 정보를 불러올 수 없어요. 잠시 후 다시 시도해주세요.");
     }
 }

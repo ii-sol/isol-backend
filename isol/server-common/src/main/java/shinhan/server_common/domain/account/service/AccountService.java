@@ -3,18 +3,15 @@ package shinhan.server_common.domain.account.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.dto.*;
-import shinhan.server_common.domain.account.entity.Account;
-import shinhan.server_common.domain.account.repository.AccountHistoryRepository;
 import shinhan.server_common.global.exception.CustomException;
 import shinhan.server_common.global.exception.ErrorCode;
-import shinhan.server_common.global.utils.account.AccountUtils;
 
-import java.time.LocalDate;
-import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.time.DateTimeException;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -23,12 +20,11 @@ import java.util.List;
 @Slf4j
 public class AccountService {
 
-    private final AccountHistoryRepository accountHistoryRepository;
-    private final AccountUtils accountUtils;
     private final AccountTransferService transfers;
     private final AccountAccess access;
     private final AccountPosting posting;
     private final AccountTransferLedger ledger;
+    private final AccountReader reader;
 
     //계좌 생성하기
     public void createAccount(Long serialNumber, String phoneNumber, Integer status){
@@ -63,38 +59,31 @@ public class AccountService {
 
     //계좌 개별 조회
     public AccountFindOneResponse findAccount(Long serialNumber, Integer status) {
-        Account findAccount = accountUtils.getAccountByUserSerialNumberAndStatus(serialNumber, status);
-        return AccountFindOneResponse.from(findAccount);
+        var balance = reader.balance(serialNumber, status);
+        return new AccountFindOneResponse(balance.accountNum(), balance.balance());
     }
 
     //계좌 내역 조회
     public List<AccountHistoryFindAllResponse> findAccountHistory(Long serialNumber, Integer year, Integer month, Integer status) {
-        Account findAccount = accountUtils.getAccountByUserSerialNumberAndStatus(serialNumber, status);
-
-        LocalDate start = LocalDate.of(year,month,1);
-        LocalDate end = start.withDayOfMonth(start.lengthOfMonth());
-        LocalDateTime startDateTime = start.atStartOfDay();
-        LocalDateTime endDateTime = end.atTime(LocalTime.MAX);
-
-        List<AccountHistoryFindAllResponse> findAccountHistories = accountHistoryRepository.findByAccountAndCreateDateBetween(findAccount.getAccountNum(), startDateTime, endDateTime)
-                .stream()
-                .map(history -> {
-                            Account senderAccount = accountUtils.getAccountByAccountNum(history.getSenderAccountNum());
-                            Account recieverAccount = accountUtils.getAccountByAccountNum(history.getReceiverAccountNum());
-                            String senderName = access.historyName(senderAccount.getUserSerialNumber());
-                            String recieverName = access.historyName(recieverAccount.getUserSerialNumber());
-
-                            return AccountHistoryFindAllResponse.of(history, senderName, recieverName, findAccount.getAccountNum());
-                        }
-                ).toList();
-        if (status != AccountTransferService.PARENT_SPENDING) return findAccountHistories;
-        return ledger.guardianWelcomeHistory(serialNumber, findAccount.getId(), startDateTime, end.plusDays(1).atStartOfDay())
-                .<List<AccountHistoryFindAllResponse>>map(credit -> {
-                    var history = new ArrayList<>(findAccountHistories);
-                    history.add(AccountHistoryFindAllResponse.welcomeCredit(findAccount.getId(), credit.amount(),
-                            credit.balanceAfter(), credit.creditedAt()));
-                    return history;
-                }).orElse(findAccountHistories);
+        YearMonth period;
+        try {
+            period = YearMonth.of(year, month);
+        } catch (DateTimeException invalidDate) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "계좌 내역의 조회 기간을 확인해주세요.");
+        }
+        var history = reader.history(serialNumber, status, period);
+        var result = new ArrayList<AccountHistoryFindAllResponse>();
+        for (var entry : history.entries()) {
+            result.add(new AccountHistoryFindAllResponse(entry.id(), entry.direction(),
+                    access.historyName(entry.senderId()), access.historyName(entry.receiverId()),
+                    entry.amount(), entry.messageCode(), entry.senderBalance(), entry.receiverBalance(), entry.createDate()));
+        }
+        var credit = history.welcomeCredit();
+        if (credit != null) {
+            result.add(AccountHistoryFindAllResponse.welcomeCredit(credit.accountId(), credit.amount(),
+                    credit.balanceAfter(), credit.creditedAt()));
+        }
+        return result;
     }
 
     // 이체하기
@@ -137,7 +126,7 @@ public class AccountService {
     }
 
     public ChildAccountFindOneResponse findChildAccount(Long childSerialNumber, int status) {
-        Account findAccount = accountUtils.getAccountByUserSerialNumberAndStatus(childSerialNumber, status);
-        return ChildAccountFindOneResponse.from(findAccount);
+        var balance = reader.balance(childSerialNumber, status);
+        return new ChildAccountFindOneResponse(balance.accountNum(), balance.balance());
     }
 }

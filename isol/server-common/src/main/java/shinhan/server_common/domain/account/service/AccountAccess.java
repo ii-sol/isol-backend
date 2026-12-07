@@ -1,8 +1,10 @@
 package shinhan.server_common.domain.account.service;
 
+import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
+import shinhan.server_common.domain.user.dto.FamilyInfoInterface;
 import shinhan.server_common.domain.user.entity.Child;
 import shinhan.server_common.domain.user.entity.Parents;
 import shinhan.server_common.domain.user.repository.ChildRepository;
@@ -21,6 +23,14 @@ class AccountAccess {
         this.children = children;
         this.parents = parents;
         this.families = families;
+    }
+
+    List<FamilyInfoInterface> familyRecipients(long actor, int status) {
+        return switch (status) {
+            case AccountTransferService.CHILD_SPENDING -> families.linkedParents(actor);
+            case AccountTransferService.PARENT_SPENDING -> families.linkedChildren(actor);
+            default -> throw forbidden();
+        };
     }
 
     void requireLinkedParent(long parentId, long childId) {

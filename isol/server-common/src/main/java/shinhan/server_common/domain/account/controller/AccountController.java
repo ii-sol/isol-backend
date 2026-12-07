@@ -3,6 +3,7 @@ package shinhan.server_common.domain.account.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.dto.*;
@@ -10,6 +11,7 @@ import shinhan.server_common.domain.account.service.AccountService;
 import shinhan.server_common.global.exception.AuthException;
 import shinhan.server_common.global.security.JwtService;
 import shinhan.server_common.global.utils.ApiUtils;
+import shinhan.server_common.global.utils.ApiUtils.ApiResult;
 
 import java.util.List;
 
@@ -77,6 +79,12 @@ public class AccountController {
             throw new AuthException("Access token required");
         }
         return actor.getSn();
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    ResponseEntity<ApiResult<String>> handleStatus(ResponseStatusException error) {
+        var status = HttpStatus.valueOf(error.getStatusCode().value());
+        return ResponseEntity.status(status).body(ApiUtils.error(error.getReason(), status));
     }
 
     record LegacyTransferRequest(String receiverAccountNum, JsonNode sendStatus, JsonNode amount) {}

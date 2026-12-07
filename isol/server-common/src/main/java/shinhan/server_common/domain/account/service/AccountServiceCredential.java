@@ -4,6 +4,9 @@ import java.nio.charset.StandardCharsets;
 
 public final class AccountServiceCredential {
     public static final String HEADER = "X-ISOL-Account-Key";
+    public static final String MISSION_REWARD_HEADER = "X-ISOL-Mission-Reward-Key";
+    public static final String MISSION_REWARD_PATH = "/internal/account/v1/mission-rewards";
+    public static final String MISSION_REWARD_AUTHORIZED = "isol.ledger.missionRewardAuthorized";
 
     private AccountServiceCredential() {}
 

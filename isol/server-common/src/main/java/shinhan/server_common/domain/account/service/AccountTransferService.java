@@ -4,7 +4,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +15,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.dto.AccountTransmitOneRequest;
 import shinhan.server_common.domain.account.dto.AccountTransmitOneResponse;
+import shinhan.server_common.global.exception.CustomException;
+import shinhan.server_common.global.exception.ErrorCode;
 
 import static shinhan.server_common.domain.account.service.AccountPosting.*;
 
@@ -26,16 +30,19 @@ public class AccountTransferService implements AccountPayments {
     private final AccountTransferLedger ledger;
     private final AccountAccess access;
     private final AccountPosting posting;
+    private final AccountReader reader;
 
     AccountTransferService(AccountTransferLedger ledger, AccountAccess access) {
-        this(ledger, access, ledger);
+        this(ledger, access, ledger, ledger);
     }
 
     @Autowired
-    AccountTransferService(AccountTransferLedger ledger, AccountAccess access, AccountPosting posting) {
+    AccountTransferService(AccountTransferLedger ledger, AccountAccess access, AccountPosting posting,
+                           AccountReader reader) {
         this.ledger = ledger;
         this.access = access;
         this.posting = posting;
+        this.reader = reader;
     }
 
     public Receipt transfer(long actor, int status, String receiverAccountNum, int amountWon, String idempotencyKey) {
@@ -48,11 +55,54 @@ public class AccountTransferService implements AccountPayments {
         if (prior.isPresent()) {
             return prior.get().requireSameRequest(fingerprint);
         }
-        var sender = ledger.account(actor, status);
-        var receiver = ledger.account(number);
+        return postTransfer(actor, ledger.account(actor, status), ledger.account(number), amountWon, key, fingerprint);
+    }
+
+    public Receipt transferToFamily(long actor, int status, String familyRecipientId, int amountWon, String idempotencyKey) {
+        long recipient = familyRecipientId(familyRecipientId);
+        requireAmount(amountWon);
+        String key = requestKey(idempotencyKey);
+        access.requireSpendingAccountOwner(actor, status);
+        int recipientStatus = familyAccountStatus(status);
+        String fingerprint = hash("family:" + status + ":" + recipient + ":" + amountWon);
+        var prior = ledger.findCommitted(actor, TRANSFER, key);
+        if (prior.isPresent()) {
+            return prior.get().requireSameRequest(fingerprint);
+        }
+
+        if (status == CHILD_SPENDING) {
+            access.requireLinkedParent(recipient, actor);
+        } else {
+            access.requireLinkedParent(actor, recipient);
+        }
+        return postTransfer(actor, ledger.account(actor, status), ledger.account(recipient, recipientStatus),
+                amountWon, key, fingerprint);
+    }
+
+    private Receipt postTransfer(long actor, AccountTransferLedger.AccountRow sender,
+                                 AccountTransferLedger.AccountRow receiver, int amountWon, String key, String fingerprint) {
         String receiverName = access.receiverName(receiver.owner(), receiver.status());
         return posting.post(new Posting(actor, Operation.TRANSFER, key, fingerprint, sender.identity(),
                 receiver.identity(), receiverName, amountWon, 1));
+    }
+
+    public List<FamilyRecipient> familyRecipients(long actor, int status) {
+        access.requireSpendingAccountOwner(actor, status);
+        int recipientStatus = familyAccountStatus(status);
+        var recipients = new ArrayList<FamilyRecipient>();
+        for (var member : access.familyRecipients(actor, status)) {
+            long id = member.getSn();
+            try {
+                var account = reader.balance(id, recipientStatus);
+                String name = member.getName();
+                if (name == null || name.isBlank()) name = access.receiverName(id, recipientStatus);
+                recipients.add(new FamilyRecipient(Long.toString(id), name, maskAccountNumber(account.accountNum()),
+                        member.getProfileId()));
+            } catch (CustomException error) {
+                if (error.getErrorCode() != ErrorCode.NOT_FOUND_ACCOUNT) throw error;
+            }
+        }
+        return recipients;
     }
 
     public Receipt receipt(long actor, String id) {
@@ -60,7 +110,7 @@ public class AccountTransferService implements AccountPayments {
         if (id == null || !id.matches("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")) {
             throw invalid("송금 결과 번호를 확인해주세요.");
         }
-        return ledger.receipt(actor, TRANSFER, UUID.fromString(id).toString());
+        return reader.transferReceipt(actor, UUID.fromString(id).toString());
     }
 
     public Recipient recipient(long actor, String receiverAccountNum) {
@@ -70,8 +120,7 @@ public class AccountTransferService implements AccountPayments {
         String name = access.receiverName(receiver.owner(), receiver.status());
         int first = name.offsetByCodePoints(0, Math.min(1, name.codePointCount(0, name.length())));
         String maskedName = name.substring(0, first) + "•".repeat(Math.max(1, name.codePointCount(0, name.length()) - 1));
-        String maskedNumber = number.substring(0, 3) + "-••••-••••-" + number.substring(number.length() - 2);
-        return new Recipient(maskedName, maskedNumber);
+        return new Recipient(maskedName, maskAccountNumber(number));
     }
 
     AccountTransmitOneResponse legacyTransfer(long actor, AccountTransmitOneRequest request) {
@@ -144,6 +193,32 @@ public class AccountTransferService implements AccountPayments {
         throw invalid("받는 계좌 번호를 확인해주세요.");
     }
 
+    private static String maskAccountNumber(String number) {
+        if (number == null || !number.matches("(?:[0-9]{13}|[0-9]{3}-[0-9]{4}-[0-9]{4}-[0-9]{2})")) {
+            return "••••";
+        }
+        return number.substring(0, 3) + "-••••-••••-" + number.substring(number.length() - 2);
+    }
+
+    private static long familyRecipientId(String value) {
+        if (value != null && value.matches("[1-9][0-9]{0,18}")) {
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException invalidId) {
+                throw invalid("받는 가족을 확인해주세요.");
+            }
+        }
+        throw invalid("받는 가족을 확인해주세요.");
+    }
+
+    private static int familyAccountStatus(int senderStatus) {
+        return switch (senderStatus) {
+            case CHILD_SPENDING -> PARENT_SPENDING;
+            case PARENT_SPENDING -> CHILD_SPENDING;
+            default -> throw invalid("출금 계좌를 확인해주세요.");
+        };
+    }
+
     static void requireAmount(int amountWon) {
         if (amountWon <= 0) {
             throw invalid("1원 이상의 송금 금액을 입력해주세요.");
@@ -171,4 +246,5 @@ public class AccountTransferService implements AccountPayments {
     }
 
     public record Recipient(String receiverName, String maskedAccountNum) {}
+    public record FamilyRecipient(String recipientId, String receiverName, String maskedAccountNum, int profileId) {}
 }
