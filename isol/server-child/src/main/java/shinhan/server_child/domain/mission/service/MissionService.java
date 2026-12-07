@@ -112,7 +112,7 @@ public class MissionService {
                 return saved.convertToMissionFindOneResponse();
             }
         } else if (mission.getStatus() == 2 || mission.getStatus() == 3) {
-            mission.setStatus(5);
+            mission.finish(5);
             return missionRepository.save(mission).convertToMissionFindOneResponse();
         }
 

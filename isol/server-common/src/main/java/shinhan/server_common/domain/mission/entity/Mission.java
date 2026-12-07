@@ -6,6 +6,7 @@ import org.hibernate.annotations.Check;
 import shinhan.server_common.domain.mission.dto.MissionFindOneResponse;
 
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDateTime;
 
 @Entity
@@ -42,6 +43,11 @@ public class Mission {
     @Setter
     @Column(nullable = false, columnDefinition = "TINYINT UNSIGNED")
     private int status;
+
+    public void finish(int finalStatus) {
+        status = finalStatus;
+        completeDate = Timestamp.from(Instant.now());
+    }
 
     public MissionFindOneResponse convertToMissionFindOneResponse() {
         return MissionFindOneResponse.builder()

@@ -41,9 +41,9 @@ public interface MissionRepository extends JpaRepository<Mission, Integer> {
             "WHERE 1 = 1 " +
             "AND m.childSn = :childSn " +
             "AND m.status IN (4, 5) " +
-            "AND FUNCTION('YEAR', m.completeDate) = :year " +
-            "AND FUNCTION('MONTH', m.completeDate) = :month " +
-            "ORDER BY m.completeDate DESC")
+            "AND FUNCTION('YEAR', COALESCE(m.completeDate, m.createDate)) = :year " +
+            "AND FUNCTION('MONTH', COALESCE(m.completeDate, m.createDate)) = :month " +
+            "ORDER BY COALESCE(m.completeDate, m.createDate) DESC, m.id DESC")
     List<Mission> findChildMissionsHistory(@Param("childSn") long childSn, @Param("year") int year, @Param("month") int month);
 
     @Query("SELECT m " +
@@ -51,9 +51,9 @@ public interface MissionRepository extends JpaRepository<Mission, Integer> {
             "WHERE 1 = 1 " +
             "AND m.childSn = :childSn " +
             "AND m.status = :status " +
-            "AND FUNCTION('YEAR', m.completeDate) = :year " +
-            "AND FUNCTION('MONTH', m.completeDate) = :month " +
-            "ORDER BY m.completeDate DESC")
+            "AND FUNCTION('YEAR', COALESCE(m.completeDate, m.createDate)) = :year " +
+            "AND FUNCTION('MONTH', COALESCE(m.completeDate, m.createDate)) = :month " +
+            "ORDER BY COALESCE(m.completeDate, m.createDate) DESC, m.id DESC")
     List<Mission> findChildMissionsHistory(@Param("childSn") long childSn, @Param("year") int year, @Param("month") int month, @Param("status") int status);
 
 
@@ -81,9 +81,9 @@ public interface MissionRepository extends JpaRepository<Mission, Integer> {
         "AND m.childSn = :childSn " +
         "AND m.parentsSn = :parentsSn " +
         "AND m.status IN (4, 5) " +
-        "AND FUNCTION('YEAR', m.completeDate) = :year " +
-        "AND FUNCTION('MONTH', m.completeDate) = :month " +
-        "ORDER BY m.completeDate DESC")
+        "AND FUNCTION('YEAR', COALESCE(m.completeDate, m.createDate)) = :year " +
+        "AND FUNCTION('MONTH', COALESCE(m.completeDate, m.createDate)) = :month " +
+        "ORDER BY COALESCE(m.completeDate, m.createDate) DESC, m.id DESC")
     List<Mission> findParentsMissionsHistory(@Param("childSn") long childSn, @Param("parentsSn") long parentsSn, @Param("year") int year, @Param("month") int month);
 
     @Query("SELECT m " +
@@ -92,9 +92,9 @@ public interface MissionRepository extends JpaRepository<Mission, Integer> {
         "AND m.childSn = :childSn " +
         "AND m.parentsSn = :parentsSn " +
         "AND m.status = :status " +
-        "AND FUNCTION('YEAR', m.completeDate) = :year " +
-        "AND FUNCTION('MONTH', m.completeDate) = :month " +
-        "ORDER BY m.completeDate DESC")
+        "AND FUNCTION('YEAR', COALESCE(m.completeDate, m.createDate)) = :year " +
+        "AND FUNCTION('MONTH', COALESCE(m.completeDate, m.createDate)) = :month " +
+        "ORDER BY COALESCE(m.completeDate, m.createDate) DESC, m.id DESC")
     List<Mission> findParentsMissionsHistory(@Param("childSn") long childSn, @Param("parentsSn") long parentsSn, @Param("year") int year, @Param("month") int month, @Param("status") int status);
 
     @Modifying

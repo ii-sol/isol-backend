@@ -102,13 +102,12 @@ public class MissionService {
                 mission.setStatus(3);
                 return missionRepository.save(mission).convertToMissionFindOneResponse();
             } else if (mission.getStatus() == 6) {
-                mission.setStatus(4);
+                mission.finish(4);
                 userUtils.updateScore(mission.getChildSn(), 1);
-                missionRepository.updateMissionExpiration();
-                return missionRepository.findById(missionRepository.save(mission).getId()).get().convertToMissionFindOneResponse();
+                return missionRepository.save(mission).convertToMissionFindOneResponse();
             }
         } else if (mission.getStatus() == 1) {
-            mission.setStatus(5);
+            mission.finish(5);
             return missionRepository.save(mission).convertToMissionFindOneResponse();
         } else if (mission.getStatus() == 6) {
             mission.setStatus(3);
