@@ -35,8 +35,14 @@ x-api-environment: &api-environment
   NOTIFICATION_DB_URI: mongodb://isol_api:${MONGO_API_PASSWORD:?missing MONGO_API_PASSWORD}@mongo:27017/notificationDatabase
   ISOL_ACCOUNT_SERVICE_URL: https://ledger:8083
   ISOL_ACCOUNT_SERVICE_KEY: ${ISOL_ACCOUNT_SERVICE_KEY:?missing ISOL_ACCOUNT_SERVICE_KEY}
+  ISOL_ACCOUNT_SERVICE_READS_ENABLED: ${ISOL_ACCOUNT_SERVICE_READS_ENABLED:-false}
   ISOL_ACCOUNT_SERVICE_SSL_BUNDLE: ledger
   SPRING_SSL_BUNDLE_PEM_LEDGER_TRUSTSTORE_CERTIFICATE: file:/run/isol/ledger-ca.crt
+  ISOL_MISSION_REMOTE_ENABLED: ${ISOL_MISSION_REMOTE_ENABLED:-false}
+  ISOL_MISSION_SERVICE_URL: https://mission:8084
+  ISOL_MISSION_SERVICE_KEY: ${ISOL_MISSION_SERVICE_KEY:-}
+  ISOL_MISSION_SERVICE_SSL_BUNDLE: mission
+  SPRING_SSL_BUNDLE_PEM_MISSION_TRUSTSTORE_CERTIFICATE: file:/run/isol/mission-ca.crt
   ISOL_MARKET_SERVICE_URL: http://market:8082
   ISOL_MARKET_SERVICE_KEY: ${ISOL_MARKET_SERVICE_KEY:?missing ISOL_MARKET_SERVICE_KEY}
   ISOL_LOAN_SERVICING_ENABLED: 'true'
@@ -57,6 +63,14 @@ x-ledger-trust: &ledger-trust
   bind:
     create_host_path: false
 
+x-mission-trust: &mission-trust
+  type: bind
+  source: ./mission-tls/ca.crt
+  target: /run/isol/mission-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   mysql:
     image: mysql:8.4.11
@@ -65,8 +79,9 @@ services:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?missing MYSQL_ROOT_PASSWORD}
       MYSQL_API_PASSWORD: ${MYSQL_API_PASSWORD}
       MYSQL_LEDGER_PASSWORD: ${MYSQL_LEDGER_PASSWORD:?missing MYSQL_LEDGER_PASSWORD}
+      MYSQL_MISSION_PASSWORD: ${MYSQL_MISSION_PASSWORD:-}
     command: [--innodb-buffer-pool-size=128M, --mysqlx=OFF]
-    networks: [default, ledger_storage]
+    networks: [default, ledger_storage, mission_storage]
     volumes:
       - mysql:/var/lib/mysql
       - ./mysql-init:/docker-entrypoint-initdb.d:ro
@@ -84,7 +99,9 @@ services:
       MONGO_INITDB_ROOT_USERNAME: root
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?missing MONGO_ROOT_PASSWORD}
       MONGO_API_PASSWORD: ${MONGO_API_PASSWORD}
+      MONGO_MISSION_PASSWORD: ${MONGO_MISSION_PASSWORD:-}
     command: [--wiredTigerCacheSizeGB, '0.25']
+    networks: [default, mission_storage]
     volumes:
       - mongo:/data/db
       - ./mongo-init.js:/docker-entrypoint-initdb.d/01-isol.js:ro
@@ -96,7 +113,7 @@ services:
 
   ledger:
     <<: *java
-    networks: [ledger_internal, ledger_storage]
+    networks: [ledger_internal, ledger_storage, mission_ledger]
     depends_on:
       mysql:
         condition: service_healthy
@@ -104,6 +121,7 @@ services:
       TZ: Asia/Seoul
       JAVA_TOOL_OPTIONS: -Xms64m -Xmx192m -XX:ActiveProcessorCount=2
       ISOL_ACCOUNT_SERVICE_KEY: ${ISOL_ACCOUNT_SERVICE_KEY}
+      ISOL_ACCOUNT_REWARD_KEY: ${ISOL_ACCOUNT_REWARD_KEY:-}
       ISOL_ACCOUNT_WRITER_DB_URL: jdbc:mysql://mysql:3306/isol_external
       ISOL_ACCOUNT_WRITER_DB_USERNAME: isol_ledger
       ISOL_ACCOUNT_WRITER_DB_PASSWORD: ${MYSQL_LEDGER_PASSWORD}
@@ -129,6 +147,63 @@ services:
         bind:
           create_host_path: false
 
+  mission:
+    <<: *java
+    profiles: [mission]
+    networks: [mission_internal, mission_storage, mission_ledger]
+    depends_on:
+      mysql: {condition: service_healthy}
+    environment:
+      TZ: Asia/Seoul
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx256m -XX:ActiveProcessorCount=2
+      ISOL_MISSION_SERVICE_KEY: ${ISOL_MISSION_SERVICE_KEY:-}
+      MISSION_DB_URL: jdbc:mysql://mysql:3306/isol_mission
+      MISSION_DB_USERNAME: isol_mission
+      MISSION_DB_PASSWORD: ${MYSQL_MISSION_PASSWORD:-}
+      USER_DB_URL: jdbc:mysql://mysql:3306/isol_user
+      USER_DB_USERNAME: isol_mission
+      USER_DB_PASSWORD: ${MYSQL_MISSION_PASSWORD:-}
+      NOTIFICATION_DB_URI: mongodb://isol_mission:${MONGO_MISSION_PASSWORD:-}@mongo:27017/notificationDatabase
+      ISOL_ACCOUNT_SERVICE_URL: https://ledger:8083
+      ISOL_ACCOUNT_SERVICE_SSL_BUNDLE: ledger
+      ISOL_ACCOUNT_REWARD_KEY: ${ISOL_ACCOUNT_REWARD_KEY:-}
+      SPRING_SSL_BUNDLE_PEM_LEDGER_TRUSTSTORE_CERTIFICATE: file:/run/isol/ledger-ca.crt
+      SERVER_ADDRESS: '0.0.0.0'
+      SERVER_PORT: '8084'
+      SERVER_SSL_ENABLED: 'true'
+      SERVER_SSL_BUNDLE: mission
+      SPRING_SSL_BUNDLE_PEM_MISSION_KEYSTORE_CERTIFICATE: file:/run/isol/mission.crt
+      SPRING_SSL_BUNDLE_PEM_MISSION_KEYSTORE_PRIVATEKEY: file:/run/isol/mission.key
+    entrypoint: [java, -jar, /app.jar]
+    volumes:
+      - ./jars/server-mission.jar:/app.jar:ro
+      - *ledger-trust
+      - *mission-trust
+      - type: bind
+        source: ./mission-tls/mission.crt
+        target: /run/isol/mission.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./mission-tls/mission.key
+        target: /run/isol/mission.key
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          printf 'header = "X-ISOL-Mission-Key: %s"\n' "$$ISOL_MISSION_SERVICE_KEY"
+          | curl --config - -fsS --max-time 4 --cacert /run/isol/mission-ca.crt
+          --resolve mission:8084:127.0.0.1 -o /dev/null -w '%{http_code}'
+          https://mission:8084/internal/mission/v1/health | grep -qx 204
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
   market:
     <<: *java
     networks: [market_internal, market_egress]
@@ -147,7 +222,7 @@ services:
 
   child:
     <<: *java
-    networks: [default, ledger_internal, market_internal]
+    networks: [default, ledger_internal, market_internal, mission_internal]
     depends_on:
       mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -158,10 +233,11 @@ services:
     volumes:
       - ./jars/server-child.jar:/app.jar:ro
       - *ledger-trust
+      - *mission-trust
 
   parent:
     <<: *java
-    networks: [default, ledger_internal, market_internal]
+    networks: [default, ledger_internal, market_internal, mission_internal]
     depends_on:
       mysql: {condition: service_healthy}
       mongo: {condition: service_healthy}
@@ -172,6 +248,7 @@ services:
     volumes:
       - ./jars/server-parent.jar:/app.jar:ro
       - *ledger-trust
+      - *mission-trust
 
   web:
     image: caddy:2-alpine
@@ -204,6 +281,12 @@ networks:
   ledger_internal:
     internal: true
   ledger_storage:
+    internal: true
+  mission_internal:
+    internal: true
+  mission_storage:
+    internal: true
+  mission_ledger:
     internal: true
   market_internal:
     internal: true
