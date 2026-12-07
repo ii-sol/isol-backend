@@ -12,4 +12,9 @@ public interface CorpCodeRepository extends JpaRepository<CorpCode, Long> {
     Page<CorpCode> findAll(Pageable pageable);
     Optional<CorpCode> findByStockCode(int ticker);
     Optional<CorpCode> findByCorpCode(int ticker);
+
+    default String archivedCompanyName(String ticker) {
+        if (ticker == null || !ticker.matches("[0-9]{1,9}")) return ticker;
+        return findByStockCode(Integer.parseInt(ticker)).map(CorpCode::getCorpName).orElse(ticker);
+    }
 }

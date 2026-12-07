@@ -47,8 +47,7 @@ public class InvestProposalServiceChild {
                     .status(data.getStatus())
                     .ticker(data.getTicker())
                     .recieverName(String.valueOf(data.getParentSn()))
-                    .companyName(corpCodeRepository.findByStockCode(
-                        Integer.parseInt(data.getTicker())).get().getCorpName())
+                    .companyName(corpCodeRepository.archivedCompanyName(data.getTicker()))
                     .message(data.getMessage())
                     .quantity(data.getQuantity())
                     .build()
