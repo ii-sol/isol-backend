@@ -56,7 +56,8 @@ class SimulationController {
 
     @PostMapping("/order-previews")
     ApiResult<Preview> preview(@RequestBody PreviewRequest body) throws AuthException {
-        return ApiUtils.success(simulation.previewOrder(actor(), body.instrumentId(), body.side(), body.quantity()));
+        return ApiUtils.success(simulation.previewOrder(actor(), body.instrumentId(), body.side(),
+                body.quantity(), body.limitPrice()));
     }
 
     @PostMapping("/orders")
@@ -109,7 +110,7 @@ class SimulationController {
 
     record FxRequest(Currency fromCurrency, Currency toCurrency, String amount) {}
     record ExchangeRequest(String quoteId) {}
-    record PreviewRequest(String instrumentId, Side side, Long quantity) {}
+    record PreviewRequest(String instrumentId, Side side, Long quantity, String limitPrice) {}
     record OrderRequest(String previewId, Long parentId) {}
     record DecisionRequest(Decision decision) {}
 }

@@ -60,7 +60,8 @@ class SimulationServiceTest {
     void setup() {
         JdbcDataSource db = new JdbcDataSource();
         db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
-        new ResourceDatabasePopulator(new ClassPathResource("db/simulation/V1__paper_investment.sql")).execute(db);
+        new ResourceDatabasePopulator(new ClassPathResource("db/simulation/V1__paper_investment.sql"),
+                new ClassPathResource("db/simulation/V2__order_price_condition.sql")).execute(db);
         sql = new JdbcTemplate(db);
         access = mock(SimulationAccess.class);
         market = mock(MeritzMarketData.class);
@@ -164,6 +165,49 @@ class SimulationServiceTest {
         doThrow(forbidden()).when(access).requireLinkedParent(NOMINATED, CHILD);
         assertThatThrownBy(() -> service.decide(NOMINATED, order.id(), Decision.APPROVE, "approval"))
                 .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void priceConditionMatchesDepthAndDoesNotChargeAboveTheReviewedTotal() {
+        var funds = service.quoteExchange(CHILD, Currency.KRW, Currency.USD, "420000");
+        service.exchange(CHILD, funds.id(), "fund");
+        when(market.orderBook(SPY)).thenReturn(depth("80", "82", "79", "77"));
+
+        assertThatThrownBy(() -> service.previewOrder(CHILD, SPY, Side.BUY, 2L, "81"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("호가 잔량");
+        assertThatThrownBy(() -> service.previewOrder(CHILD, SPY, Side.BUY, 2L, "0"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("호가의 가격");
+
+        Preview buy = service.previewOrder(CHILD, SPY, Side.BUY, 2L, "82.0000");
+        assertThat(buy.limitPrice()).isEqualTo("82");
+        assertThat(buy.price()).isEqualTo("81");
+        assertThat(buy.total()).isEqualTo("162");
+        Order request = service.createOrder(CHILD, buy.id(), NOMINATED, "buy-condition");
+        assertThat(service.orderDetail(NOMINATED, request.id()).limitPrice()).isEqualTo("82");
+        when(market.orderBook(SPY)).thenReturn(depth("81", "82", "79", "77"));
+        assertThatThrownBy(() -> service.decide(NOMINATED, request.id(), Decision.APPROVE, "approve-condition"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("확인한 주문 조건");
+        assertThat(service.orderDetail(CHILD, request.id()).status()).isEqualTo(Status.AWAITING_APPROVAL);
+        assertThat(service.account(CHILD, null).balances().get(1).available()).isEqualTo("300");
+
+        when(market.orderBook(SPY)).thenReturn(depth("79", "81", "78", "77"));
+        var filled = service.decide(NOMINATED, request.id(), Decision.APPROVE, "approve-condition");
+        assertThat(filled.total()).isEqualTo("160");
+        assertThat(filled.limitPrice()).isEqualTo("82");
+        assertThat(service.decide(NOMINATED, request.id(), Decision.APPROVE, "approve-condition")).isEqualTo(filled);
+        assertThat(service.account(CHILD, null).balances().get(1).available()).isEqualTo("140");
+
+        Preview sell = service.previewOrder(CHILD, SPY, Side.SELL, 2L, "77");
+        assertThat(sell.price()).isEqualTo("77.5");
+        when(market.orderBook(SPY)).thenReturn(depth("79", "81", "78", "76"));
+        assertThatThrownBy(() -> service.createOrder(CHILD, sell.id(), null, "sell-condition"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("호가 잔량");
+        assertThat(service.account(CHILD, null).positions().get(0).quantity()).isEqualTo(2);
+        when(market.orderBook(SPY)).thenReturn(depth("79", "81", "78", "77"));
+        var sale = service.createOrder(CHILD, sell.id(), null, "sell-condition");
+        assertThat(sale.status()).isEqualTo(Status.FILLED);
+        assertThat(sale.limitPrice()).isEqualTo("77");
+        assertThat(service.account(CHILD, null).balances().get(1).available()).isEqualTo("295");
     }
 
     @Test
@@ -284,6 +328,13 @@ class SimulationServiceTest {
     private static MeritzMarketData.OrderBook book(String ask, String bid, Long quantity, boolean delayed, Instant at) {
         return new MeritzMarketData.OrderBook(SPY, "USD", List.of(new MeritzMarketData.Level(ask, quantity)),
                 List.of(new MeritzMarketData.Level(bid, 100L)), "MERITZ", at, delayed);
+    }
+
+    private MeritzMarketData.OrderBook depth(String firstAsk, String secondAsk, String firstBid, String secondBid) {
+        return new MeritzMarketData.OrderBook(SPY, "USD",
+                List.of(new MeritzMarketData.Level(firstAsk, 1L), new MeritzMarketData.Level(secondAsk, 30L)),
+                List.of(new MeritzMarketData.Level(firstBid, 1L), new MeritzMarketData.Level(secondBid, 30L)),
+                "MERITZ", clock.instant(), false);
     }
 
     private static <T> List<T> concurrently(Callable<T> first, Callable<T> second) throws Exception {

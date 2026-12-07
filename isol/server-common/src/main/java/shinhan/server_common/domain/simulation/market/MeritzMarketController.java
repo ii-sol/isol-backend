@@ -1,6 +1,7 @@
 package shinhan.server_common.domain.simulation.market;
 
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -16,9 +17,12 @@ import shinhan.server_common.global.utils.ApiUtils.ApiResult;
 @RequestMapping("/api/v2/market/instruments")
 public class MeritzMarketController {
     private final MarketData market;
+    private final boolean standaloneMarket;
 
-    MeritzMarketController(MarketData market) {
+    MeritzMarketController(MarketData market,
+            @Value("${isol.market.standalone.enabled:false}") boolean standaloneMarket) {
         this.market = market;
+        this.standaloneMarket = standaloneMarket;
     }
 
     @GetMapping
@@ -27,8 +31,9 @@ public class MeritzMarketController {
             @RequestParam(defaultValue = "") String market,
             @RequestParam(defaultValue = "") String assetType,
             @RequestParam(defaultValue = "0") int offset,
-            @RequestParam(defaultValue = "50") int limit) {
-        return ApiUtils.success(this.market.search(q, market, assetType, offset, limit));
+            @RequestParam(defaultValue = "50") int limit,
+            @RequestParam(defaultValue = "marketCap") String sort) {
+        return ApiUtils.success(this.market.search(q, market, assetType, offset, limit, sort));
     }
 
     @GetMapping("/{id}")
@@ -42,8 +47,15 @@ public class MeritzMarketController {
     }
 
     @GetMapping("/{id}/quote")
-    ApiResult<MeritzMarketData.Quote> quote(@PathVariable String id) {
-        return ApiUtils.success(market.quote(id));
+    ApiResult<MeritzMarketData.Quote> quote(@PathVariable String id,
+            @RequestParam(defaultValue = "false") boolean details) {
+        var quote = market.quote(id);
+        return ApiUtils.success(standaloneMarket && !details ? quote.withoutDetails() : quote);
+    }
+
+    @GetMapping("/{id}/extended-quote")
+    ApiResult<MeritzMarketData.ExtendedHours> extendedQuote(@PathVariable String id) {
+        return ApiUtils.success(market.extendedQuote(id));
     }
 
     @GetMapping("/{id}/candles")

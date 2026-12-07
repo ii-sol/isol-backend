@@ -18,11 +18,15 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
+import shinhan.server_common.global.config.ObjectMapperConfig;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
@@ -66,7 +70,155 @@ class MeritzMarketDataTest {
         assertEquals("601.10", book.bids().get(0).price());
         assertEquals(book, market.orderBook(US));
         assertTrue(market.quote(US).delayed());
+        assertNull(market.quote(US).previousClose());
+        assertNull(market.quote(US).changePercent());
         server.verify();
+    }
+
+    @Test
+    void derivesPriceChangesFromTheMarketSpecificPreviousClose() {
+        token();
+        read("/market/v1/prices", Map.of("iscd", "005930"), """
+                {"rsp_cd":"0000","data":{"shrn_iscd":"A005930","stck_prpr":"72000","sdpr":"80000"}}
+                """);
+        read("/market/v1/overseas/prices", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":{"iscd":"SPY","prpr":"601.25","prdy_clpr":"600.00"}}
+                """);
+
+        var kr = market.quote("KR:KRX:005930");
+        assertEquals("80000", kr.previousClose());
+        assertEquals("-8000", kr.changeAmount());
+        assertEquals("-10", kr.changePercent());
+        var us = market.quote(US);
+        assertEquals("600", us.previousClose());
+        assertEquals("1.25", us.changeAmount());
+        assertEquals("0.2083", us.changePercent());
+        server.verify();
+    }
+
+    @Test
+    void usesDocumentedDirectionCodesForUnsignedProviderChanges() {
+        token();
+        read("/market/v1/overseas/prices", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":{"iscd":"SPY","prpr":"598.75","prdy_vrss_sign":"5",
+                "prdy_vrss":"1.25","prdy_ctrt":"0.21"}}
+                """);
+
+        var quote = market.quote(US);
+        assertEquals("600", quote.previousClose());
+        assertEquals("-1.25", quote.changeAmount());
+        assertEquals("-0.21", quote.changePercent());
+        server.verify();
+    }
+
+    @Test
+    void requiresAContemporaryDatedPreMarketBarAndUsesThePreviousTradingDaysClose() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-12-07T13:30:10Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/candles/minutes", Map.of("iscd", "SPY", "hour_cls_code", "60"), """
+                {"rsp_cd":"0000","data":[
+                  {"korea_date":"20261207","korea_hour":"234000","prpr":"700"},
+                  {"korea_date":"20261207","korea_hour":"223100","prpr":"680"},
+                  {"korea_date":"20261207","korea_hour":"223000","prpr":"620","iscd":"OTHER"},
+                  {"korea_date":"20261207","korea_hour":"222900","prpr":"604"},
+                  {"korea_date":"20261207","korea_hour":"222000","prpr":"602"},
+                  {"korea_date":"20261207","korea_hour":"170000","prpr":"650"},
+                  {"korea_date":"20261204","korea_hour":"223000","prpr":"640"},
+                  {"korea_hour":"223000","prpr":"630"}
+                ]}
+                """);
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "SPY", "mod_stpr_cls_code", "0"), """
+                {"rsp_cd":"0000","data":[{"date":"20261207","prpr":"610"},
+                {"date":"20261204","prpr":"600"},{"date":"20261203","prpr":"599"}]}
+                """);
+
+        var extended = market.extendedQuote(US);
+        assertEquals("PRE", extended.phase());
+        assertEquals("604", extended.quote().price());
+        assertEquals("600", extended.quote().referencePrice());
+        assertEquals("REGULAR_PRICE", extended.quote().reference());
+        assertEquals("0.6667", extended.quote().changePercent());
+        assertEquals(Instant.parse("2026-12-07T13:29:00Z"), extended.quote().observedAt());
+        assertEquals("MERITZ_REST_MINUTE", extended.quote().source());
+        assertFalse(extended.quote().delayed());
+        server.verify();
+    }
+
+    @Test
+    void doesNotFillPreMarketFromOlderBarsOrRequireAReadDuringRegularTrading() {
+        assertEquals("REGULAR", market.extendedQuote(US).phase());
+        assertNull(market.extendedQuote(US).quote());
+        assertEquals("UNSUPPORTED", market.extendedQuote("KR:KRX:005930").phase());
+        server.verify();
+
+        setUpMarket(Clock.fixed(Instant.parse("2026-12-07T13:30:10Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/candles/minutes", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","data":[{"korea_date":"20261204","korea_hour":"223000","prpr":"640"},
+                {"korea_hour":"223000","prpr":"630"}]}
+                """);
+
+        var extended = market.extendedQuote(US);
+        assertEquals("PRE", extended.phase());
+        assertNull(extended.quote());
+        server.verify();
+    }
+
+    @Test
+    void reportsAfterHoursSeparatelyWithoutInventingAnExecutionTime() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-11-27T18:30:00Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/prices/after", Map.of("mrkt_cls_code", "AX", "iscd", "SPY"), """
+                {"rsp_cd":"0000","data":{"iscd":"SPY","mkt_aft_prpr":"599.25","mkt_aft_prdy_vrss_sign":"5",
+                "mkt_aft_prdy_vrss":"0.75","mkt_aft_prdy_ctrt":"0.125"}}
+                """);
+
+        var extended = market.extendedQuote(US);
+        assertEquals("AFTER", extended.phase());
+        assertEquals("AFTER", extended.quote().session());
+        assertEquals("599.25", extended.quote().price());
+        assertEquals("-0.75", extended.quote().changeAmount());
+        assertEquals("-0.125", extended.quote().changePercent());
+        assertEquals("SOURCE_PREVIOUS_CLOSE", extended.quote().reference());
+        assertNull(extended.quote().observedAt());
+        assertEquals(Instant.parse("2026-11-27T18:30:00Z"), extended.quote().receivedAt());
+        assertEquals("MERITZ_REST_AFTER", extended.quote().source());
+        server.verify();
+    }
+
+    @Test
+    void doesNotSubstituteARegularQuoteWhenTheAfterHoursFeedHasNoData() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-12-07T22:00:00Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/overseas/prices/after", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"5820","data":[]}
+                """);
+
+        var extended = market.extendedQuote(US);
+        assertEquals("AFTER", extended.phase());
+        assertNull(extended.quote());
+        server.verify();
+    }
+
+    @Test
+    void onlyAddsMarketServiceQuoteFieldsForCallersThatRequestThem() {
+        var selected = new MeritzMarketData.Quote(US, "USD", "603.10", "MERITZ_REST", CLOCK.instant(),
+                false, "600", "3.1", "0.5167");
+        MarketData stub = mock(MarketData.class);
+        when(stub.quote(US)).thenReturn(selected);
+        var standalone = new MeritzMarketController(stub, true);
+        var role = new MeritzMarketController(stub, false);
+        var mapper = new ObjectMapperConfig().objectMapper();
+
+        var legacy = mapper.valueToTree(standalone.quote(US, false)).path("response");
+        assertEquals(6, legacy.size());
+        assertFalse(legacy.has("previousClose"));
+        assertEquals("603.10", legacy.path("price").asText());
+        assertNull(mapper.convertValue(legacy, MeritzMarketData.Quote.class).changePercent());
+        assertEquals("0.5167", mapper.valueToTree(standalone.quote(US, true)).path("response")
+                .path("changePercent").asText());
+        assertEquals("600", mapper.valueToTree(role.quote(US, false)).path("response")
+                .path("previousClose").asText());
     }
 
     @Test

@@ -34,11 +34,21 @@ for (const instrument of instruments) {
     };
   });
   endpoint(base, instrument);
-  endpoint(base + "/quote", { instrumentId: instrument.id, currency: instrument.currency, price,
+  const previousClose = instrument.currency === "KRW" ? "25840" : "94.25";
+  endpoint(base + "/quote", { instrumentId: instrument.id, currency: instrument.currency, price, previousClose,
+    changeAmount: instrument.currency === "KRW" ? "100" : "1",
+    changePercent: instrument.currency === "KRW" ? "0.39" : "1.06",
     source: "MERITZ_REST", receivedAt: "$NOW", delayed: false });
+  endpoint(base + "/extended-quote", instrument.market === "KR" ? { phase: "UNSUPPORTED", quote: null } : {
+    phase: "AFTER",
+    quote: { session: "AFTER", price: "95.75", changeAmount: "1.50", changePercent: "1.59",
+      referencePrice: previousClose, reference: "SOURCE_PREVIOUS_CLOSE", observedAt: null,
+      receivedAt: "$NOW", source: "MERITZ_REST_AFTER", delayed: true },
+  });
   endpoint(base + "/candles", { items, source: "MERITZ_REST", delayed: false });
   endpoint(base + "/order-book", { instrumentId: instrument.id, currency: instrument.currency,
-    asks: [{ price, quantity: 100 }], bids: [{ price: String(Number(price) - 1), quantity: 100 }],
+    asks: [{ price, quantity: 1 }, { price: String(Number(price) + 1), quantity: 100 }],
+    bids: [{ price: String(Number(price) - 1), quantity: 1 }, { price: String(Number(price) - 2), quantity: 100 }],
     source: "MERITZ_REST", receivedAt: "$NOW", delayed: false });
   endpoint("/internal/market/v1/session/" + instrument.id, true);
 }

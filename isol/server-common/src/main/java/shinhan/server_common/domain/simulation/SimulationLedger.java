@@ -34,6 +34,10 @@ class SimulationLedger {
             SELECT e.id AS exchange_id, e.created_at, q.*
             FROM simulation_exchange e JOIN simulation_fx_quote q ON e.quote_id = q.id
             """;
+    private static final String ORDERS = """
+            SELECT o.*, c.limit_price
+            FROM simulation_order o LEFT JOIN simulation_order_price_condition c ON c.preview_id = o.preview_id
+            """;
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -178,8 +182,8 @@ class SimulationLedger {
     }
 
     List<Order> fillsBetween(long childId, Instant start, Instant end) {
-        return jdbc.query("""
-                SELECT * FROM simulation_order WHERE child_id = ? AND status = 'FILLED' AND filled_at >= ? AND filled_at < ?
+        return jdbc.query(ORDERS + """
+                WHERE o.child_id = ? AND o.status = 'FILLED' AND o.filled_at >= ? AND o.filled_at < ?
                 """, (r, n) -> orderRow(r).view(childId, end), childId, start.toEpochMilli(), end.toEpochMilli());
     }
 
@@ -195,10 +199,18 @@ class SimulationLedger {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, row.id(), row.childId(), row.instrumentId(), row.name(), row.side().name(), row.quantity(),
                 row.currency().name(), row.price(), row.total(), row.expiresAt().toEpochMilli(), row.approvalRequired());
+        if (row.limitPrice() != null) {
+            jdbc.update("INSERT INTO simulation_order_price_condition (preview_id, limit_price) VALUES (?, ?)",
+                    row.id(), row.limitPrice());
+        }
     }
 
     PreviewRow preview(long childId, String id) {
-        return first("SELECT * FROM simulation_order_preview WHERE child_id = ? AND id = ?",
+        return first("""
+                SELECT p.*, c.limit_price
+                FROM simulation_order_preview p LEFT JOIN simulation_order_price_condition c ON c.preview_id = p.id
+                WHERE p.child_id = ? AND p.id = ?
+                """,
                 (r, n) -> previewRow(r), childId, id).orElseThrow(() -> notFound("모의 주문 검토 내역을 찾을 수 없어요."));
     }
 
@@ -229,15 +241,15 @@ class SimulationLedger {
     }
 
     List<Order> orders(long childId, long viewerId, Instant now) {
-        return jdbc.query("""
-                SELECT * FROM simulation_order WHERE child_id = ?
-                ORDER BY CASE WHEN status = 'AWAITING_APPROVAL' AND created_at > ? THEN 0 ELSE 1 END,
-                created_at DESC, id DESC LIMIT 100
+        return jdbc.query(ORDERS + """
+                WHERE o.child_id = ?
+                ORDER BY CASE WHEN o.status = 'AWAITING_APPROVAL' AND o.created_at > ? THEN 0 ELSE 1 END,
+                o.created_at DESC, o.id DESC LIMIT 100
                 """, (r, n) -> orderRow(r).view(viewerId, now), childId, OrderRow.approvalCutoff(now).toEpochMilli());
     }
 
     OrderRow order(String id) {
-        return first("SELECT * FROM simulation_order WHERE id = ?", (r, n) -> orderRow(r), id)
+        return first(ORDERS + "WHERE o.id = ?", (r, n) -> orderRow(r), id)
                 .orElseThrow(() -> notFound("모의 주문을 찾을 수 없어요."));
     }
 
@@ -303,7 +315,7 @@ class SimulationLedger {
         return new PreviewRow(r.getString("id"), r.getLong("child_id"), r.getString("instrument_id"),
                 r.getString("instrument_name"), Side.valueOf(r.getString("side")), r.getLong("quantity"),
                 Currency.valueOf(r.getString("currency")), r.getBigDecimal("price"), r.getBigDecimal("total"),
-                instant(r, "expires_at"), r.getBoolean("approval_required"));
+                instant(r, "expires_at"), r.getBoolean("approval_required"), r.getBigDecimal("limit_price"));
     }
 
     private static OrderRow orderRow(ResultSet r) throws SQLException {
@@ -311,7 +323,7 @@ class SimulationLedger {
                 r.getObject("parent_id", Long.class), r.getString("instrument_id"), r.getString("instrument_name"),
                 Side.valueOf(r.getString("side")), r.getLong("quantity"), Currency.valueOf(r.getString("currency")),
                 r.getBigDecimal("price"), r.getBigDecimal("total"), Status.valueOf(r.getString("status")),
-                instant(r, "created_at"), instant(r, "filled_at"));
+                instant(r, "created_at"), instant(r, "filled_at"), r.getBigDecimal("limit_price"));
     }
 
     static String amount(BigDecimal value) {
@@ -342,16 +354,17 @@ class SimulationLedger {
     }
 
     record PreviewRow(String id, long childId, String instrumentId, String name, Side side, long quantity,
-                      Currency currency, BigDecimal price, BigDecimal total, Instant expiresAt, boolean approvalRequired) {
+                      Currency currency, BigDecimal price, BigDecimal total, Instant expiresAt, boolean approvalRequired,
+                      BigDecimal limitPrice) {
         Preview view() {
             return new Preview(id, instrumentId, side, quantity, currency, amount(price), amount(total),
-                    expiresAt.toString(), approvalRequired);
+                    expiresAt.toString(), approvalRequired, limitPrice == null ? null : amount(limitPrice));
         }
     }
 
     record OrderRow(String id, long childId, String previewId, Long parentId, String instrumentId, String name,
                     Side side, long quantity, Currency currency, BigDecimal price, BigDecimal total,
-                    Status status, Instant createdAt, Instant filledAt) {
+                    Status status, Instant createdAt, Instant filledAt, BigDecimal limitPrice) {
         private static final Duration APPROVAL_TTL = Duration.ofHours(24);
 
         static Instant approvalCutoff(Instant now) {
@@ -370,12 +383,13 @@ class SimulationLedger {
             return new Order(id, instrumentId, name, side, quantity, currency, amount(price), amount(total), currentStatus,
                     createdAt.toString(), filledAt == null ? null : filledAt.toString(),
                     parentId == null ? null : createdAt.plus(APPROVAL_TTL).toString(),
-                    currentStatus == Status.AWAITING_APPROVAL && parentId != null && parentId == viewer);
+                    currentStatus == Status.AWAITING_APPROVAL && parentId != null && parentId == viewer,
+                    limitPrice == null ? null : amount(limitPrice));
         }
 
         OrderRow resolved(Status outcome, BigDecimal finalPrice, BigDecimal finalTotal, Instant fillTime) {
             return new OrderRow(id, childId, previewId, parentId, instrumentId, name, side, quantity, currency,
-                    finalPrice, finalTotal, outcome, createdAt, fillTime);
+                    finalPrice, finalTotal, outcome, createdAt, fillTime, limitPrice);
         }
     }
 }

@@ -240,6 +240,10 @@ async function calendar(childPage, parentPage, child, guardian) {
 async function marketChart(page, role, instrument) {
   await go(page, role, "/invest?view=market&instrument=" + encodeURIComponent(instrument.id));
   await heading(page, instrument.name).waitFor();
+  await page.getByText("전일 대비", { exact: false }).first().waitFor();
+  if (instrument.currency === "USD") {
+    await page.getByText("애프터마켓", { exact: true }).waitFor();
+  }
   await page.locator(".paper-market-detail canvas").first().waitFor();
   await button(page, role === "child" ? "분봉" : "1분봉").click();
   await page.locator(".paper-market-detail canvas").first().waitFor();
@@ -268,7 +272,7 @@ async function exchange(page, currency, rawAmount, display) {
   await page.getByText(/환전 완료$/).waitFor();
 }
 
-async function market(childPage, parentPage, child, guardian) {
+async function market(childPage, parentPage, child, guardian, otherGuardian) {
   const getAccount = async () => (await accountView(child.token, "child")).data;
   await request(null, "child", "/v2/market/instruments", { status: 401 });
   const initial = await getAccount();
@@ -277,6 +281,17 @@ async function market(childPage, parentPage, child, guardian) {
   for (const instrument of symbols) {
     await marketChart(childPage, "child", instrument);
     await marketChart(parentPage, "parent", instrument);
+  }
+  for (const page of [childPage, parentPage]) {
+    const sorting = page.getByRole("group", { name: "종목 정렬" });
+    assert.equal(await button(sorting, "시가총액순").getAttribute("aria-pressed"), "true");
+    const listRequest = page.waitForRequest((event) => {
+      const url = new URL(event.url());
+      return url.pathname.endsWith("/v2/market/instruments") && url.searchParams.get("sort") === "name";
+    });
+    await button(sorting, "종목명순").click();
+    await listRequest;
+    assert.equal(new URL(page.url()).searchParams.get("sort"), "name");
   }
   await exchange(childPage, "KRW", "280000", "280,000");
   await exchange(childPage, "USD", "10.25", "10.25");
@@ -294,21 +309,48 @@ async function market(childPage, parentPage, child, guardian) {
   await request(guardian.token, "parent", "/users/child-manage", {
     method: "PUT", payload: { ...policy, investLimit: 100 },
   });
+  await request(child.token, "child", investPath + "/order-previews", {
+    method: "POST", payload: { instrumentId: symbols[0].id, side: "BUY", quantity: 2, limitPrice: "25940" }, status: 409,
+  });
 
   for (const [instrument, confirm] of [[symbols[0], true], [symbols[1], false], [symbols[1], true]]) {
     await go(childPage, "child", "/invest?view=market&instrument=" + encodeURIComponent(instrument.id));
     await heading(childPage, instrument.name).waitFor();
+    await button(childPage, "호가").click();
+    const domestic = instrument.currency === "KRW";
+    const price = domestic ? "25941" : "95.25";
+    const quantity = domestic ? 2 : 1;
+    const ask = childPage.getByRole("table", { name: "매도 호가" }).getByRole("button", { name: /이하로 매수$/ });
+    await ask.nth(domestic ? 1 : 0).click();
+    assert.equal(await ask.nth(domestic ? 1 : 0).getAttribute("aria-pressed"), "true");
+    await label(childPage, "수량 (주)").fill(String(quantity));
     const [preview] = await Promise.all([
       childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(investPath + "/order-previews")),
       button(childPage, "모의 주문 검토").click(),
     ]);
     assert.equal(preview.status(), 200, await preview.text());
-    await label(childPage, "승인을 요청할 보호자").selectOption(String(guardian.id));
+    assert.deepEqual(preview.request().postDataJSON(), { instrumentId: instrument.id, side: "BUY", quantity, limitPrice: price });
+    assert.equal((await preview.json()).response.limitPrice, price);
+    const guardianPicker = childPage.getByRole("group", { name: "승인을 요청할 보호자" });
+    const recipient = guardianPicker.getByRole("radio", { name: /검증보호자|교육보호자/ });
+    await recipient.waitFor({ state: "attached" });
+    assert.equal(await guardianPicker.locator("select").count(), 0);
+    if (domestic) {
+      assert.equal(await recipient.isChecked(), true);
+      await evidence(childPage, "child-order-guardian-card");
+    } else {
+      assert.equal(await guardianPicker.getByRole("radio").count(), 2);
+      assert.equal(await button(childPage, "보호자에게 요청").isDisabled(), true);
+      await recipient.locator("..").click();
+      assert.equal(await recipient.isChecked(), true);
+      if (!confirm) await evidence(childPage, "child-order-two-guardians");
+    }
     const result = childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(investPath + "/orders"));
     await button(childPage, "보호자에게 요청").click();
     const { response: order } = await (await result).json();
     assert.equal(order.status, "AWAITING_APPROVAL");
     assert.equal(order.instrumentId, instrument.id);
+    assert.equal(order.limitPrice, price);
     await go(parentPage, "parent", "/notification");
     const approvalNotice = parentPage.getByRole("region", { name: /처리할 요청/ }).getByRole("link", { name: /모의투자 매수 승인을 요청했어요/ });
     await approvalNotice.click();
@@ -317,21 +359,32 @@ async function market(childPage, parentPage, child, guardian) {
     await childPicker.getByText(child.name, { exact: true }).waitFor();
     const childOption = childPicker.getByRole("button", { name: child.name, exact: true });
     if (await childOption.isVisible()) await childOption.click();
+    await parentPage.getByText("매수 상한", { exact: false }).first().waitFor();
     await button(parentPage, confirm ? "승인" : "거절").click();
     await button(parentPage, confirm ? "승인 확인" : "거절 확인").click();
     await getText(parentPage, confirm ? "결과 · 모의 체결" : "결과 · 거절");
     const updated = (await request(child.token, "child", investPath + "/orders/" + order.id)).data;
     assert.equal(updated.status, confirm ? "FILLED" : "REJECTED");
+    if (domestic) {
+      assert.equal(updated.total, "51881");
+      const linked = await request(child.token, "child", "/users", {
+        method: "POST", payload: { phoneNum: otherGuardian.phoneNum, parentsAlias: "다른보호자" },
+      });
+      child.token = linked.token ?? child.token;
+    }
   }
 
   await go(childPage, "child", "/invest?view=market&instrument=" + encodeURIComponent(symbols[0].id));
-  await childPage.getByRole("radio", { name: "매도", exact: true }).check();
+  await button(childPage, "호가").click();
+  await childPage.getByRole("table", { name: "매수 호가" }).getByRole("button", { name: /이상으로 매도$/ }).nth(1).click();
+  await label(childPage, "수량 (주)").fill("2");
   await button(childPage, "모의 주문 검토").click();
   await button(childPage, "모의 주문 확정").click();
   await childPage.getByText(/모의 체결 · 1Q K200액티브/).waitFor();
   const final = await getAccount();
   assert.equal(final.orders.filter((order) => order.status === "FILLED").length, 3);
   assert.equal(final.orders.filter((order) => order.status === "REJECTED").length, 1);
+  assert.equal(final.orders.find((order) => order.side === "SELL").limitPrice, "25938");
   assert.equal(final.positions.some((position) => position.instrumentId === symbols[0].id), false);
   const guardianAccount = (await accountView(guardian.token, "parent", child.id)).data;
   assert.equal(guardianAccount.orders.length, final.orders.length);
@@ -398,6 +451,7 @@ async function main() {
   try {
     await practice(browser);
     const [child, guardian] = await Promise.all([enroll("child", "교육자녀"), enroll("parent", "교육보호자")]);
+    const otherGuardian = await enroll("parent", "다른보호자");
     const linked = await request(child.token, "child", "/users", {
       method: "POST", payload: { phoneNum: guardian.phoneNum, parentsAlias: "검증보호자" },
     });
@@ -408,7 +462,7 @@ async function main() {
     await button(parentUser.page, child.name).first().click();
     await goals(childUser.page, parentUser.page, child, guardian);
     await calendar(childUser.page, parentUser.page, child, guardian);
-    await market(childUser.page, parentUser.page, child, guardian);
+    await market(childUser.page, parentUser.page, child, guardian, otherGuardian);
     assert.deepEqual(childUser.errors, []);
     assert.deepEqual(parentUser.errors, []);
   } finally {

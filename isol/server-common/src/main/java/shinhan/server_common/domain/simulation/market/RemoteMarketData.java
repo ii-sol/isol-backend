@@ -78,15 +78,22 @@ class RemoteMarketData implements MarketData, InstrumentLogoData {
     }
 
     @Override
-    public List<Instrument> search(String query, String market, String assetType, int offset, int limit) {
+    public List<Instrument> search(String query, String market, String assetType, int offset, int limit, String sort) {
         return List.of(get(uri -> uri.path(INSTRUMENTS).queryParam("q", "{q}")
                 .queryParam("market", market).queryParam("assetType", assetType)
-                .queryParam("offset", offset).queryParam("limit", limit).build(Map.of("q", query)), Instrument[].class));
+                .queryParam("offset", offset).queryParam("limit", limit).queryParam("sort", "{sort}")
+                .build(Map.of("q", query, "sort", sort)), Instrument[].class));
     }
 
     @Override
     public Quote quote(String id) {
-        return get(uri -> uri.path(INSTRUMENTS).pathSegment("{id}", "quote").build(id), Quote.class);
+        return get(uri -> uri.path(INSTRUMENTS).pathSegment("{id}", "quote")
+                .queryParam("details", true).build(id), Quote.class);
+    }
+
+    @Override
+    public ExtendedHours extendedQuote(String id) {
+        return get(uri -> uri.path(INSTRUMENTS).pathSegment("{id}", "extended-quote").build(id), ExtendedHours.class);
     }
 
     @Override

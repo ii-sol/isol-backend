@@ -11,7 +11,9 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import shinhan.server_common.domain.simulation.SimulationLedger.ExchangeRow;
@@ -30,6 +32,7 @@ import static shinhan.server_common.domain.simulation.SimulationModels.*;
 class SimulationService {
     private static final Duration DRAFT_TTL = Duration.ofSeconds(60);
     private static final Duration BOOK_TTL = Duration.ofSeconds(15);
+    private static final Pattern BOOK_PRICE = Pattern.compile("[0-9]{1,14}(\\.[0-9]{1,10})?");
     private static final String EXCHANGE_OP = "EXCHANGE";
     private static final String ORDER_OP = "ORDER";
     private static final String DECISION_OP = "DECISION";
@@ -117,6 +120,10 @@ class SimulationService {
     }
 
     Preview previewOrder(long child, String instrumentId, Side side, Long quantity) {
+        return previewOrder(child, instrumentId, side, quantity, null);
+    }
+
+    Preview previewOrder(long child, String instrumentId, Side side, Long quantity, String rawLimitPrice) {
         access.requireChild(child);
         if (instrumentId == null || instrumentId.isBlank() || instrumentId.length() > 64
                 || side == null || quantity == null || quantity < 1 || quantity > 1_000_000) {
@@ -124,14 +131,15 @@ class SimulationService {
         }
         var instrument = market.instrument(instrumentId);
         Currency currency = Currency.valueOf(instrument.currency());
-        var execution = execution(instrument.id(), side, quantity, currency);
+        BigDecimal limitPrice = inputLimitPrice(rawLimitPrice, currency);
+        var execution = execution(instrument.id(), side, quantity, currency, limitPrice);
         checkPurchaseLimit(child, side, currency, execution.total());
         return ledger.locked(child, clock.instant(), () -> {
             requireFreshBook(execution.receivedAt());
             checkResources(child, instrument.id(), side, quantity, currency, execution.total());
             boolean approval = requiresApproval(child, instrument.id(), side);
             PreviewRow preview = new PreviewRow(id(), child, instrument.id(), instrument.name(), side, quantity,
-                    currency, execution.price(), execution.total(), clock.instant().plus(DRAFT_TTL), approval);
+                    currency, execution.price(), execution.total(), clock.instant().plus(DRAFT_TTL), approval, limitPrice);
             ledger.savePreview(preview);
             return preview.view();
         });
@@ -158,7 +166,7 @@ class SimulationService {
         }
         Execution execution = initial.approvalRequired()
                 ? null
-                : execution(initial.instrumentId(), initial.side(), initial.quantity(), initial.currency());
+                : execution(initial.instrumentId(), initial.side(), initial.quantity(), initial.currency(), initial.limitPrice());
         BigDecimal total = execution == null ? initial.total() : execution.total();
         checkPurchaseLimit(child, initial.side(), initial.currency(), total);
         return ledger.locked(child, clock.instant(), () -> {
@@ -173,7 +181,7 @@ class SimulationService {
                 if (requiresApproval(child, row.instrumentId(), row.side())) {
                     throw conflict("보유 내역이 바뀌었어요. 주문을 다시 검토해주세요.");
                 }
-                requirePriceWithin(execution, row.side(), row.price());
+                requireReviewedPrice(execution, row.side(), row.price(), row.total(), row.limitPrice());
             }
             checkResources(child, row.instrumentId(), row.side(), row.quantity(), row.currency(), total);
             Instant now = clock.instant();
@@ -181,7 +189,7 @@ class SimulationService {
                     row.instrumentId(), row.name(), row.side(), row.quantity(), row.currency(),
                     execution == null ? row.price() : execution.price(), total,
                     row.approvalRequired() ? Status.AWAITING_APPROVAL : Status.FILLED, now,
-                    row.approvalRequired() ? null : now);
+                    row.approvalRequired() ? null : now, row.limitPrice());
             if (!row.approvalRequired()) {
                 settle(order, now);
             }
@@ -223,7 +231,7 @@ class SimulationService {
             return prior;
         }
         Execution execution = decision == Decision.APPROVE
-                ? execution(initial.instrumentId(), initial.side(), initial.quantity(), initial.currency())
+                ? execution(initial.instrumentId(), initial.side(), initial.quantity(), initial.currency(), initial.limitPrice())
                 : null;
         if (execution != null) {
             checkPurchaseLimit(child, initial.side(), initial.currency(), execution.total());
@@ -241,7 +249,7 @@ class SimulationService {
             if (decision == Decision.REJECT) {
                 resolved = row.resolved(Status.REJECTED, row.price(), row.total(), null);
             } else {
-                requirePriceWithin(execution, row.side(), row.price());
+                requireReviewedPrice(execution, row.side(), row.price(), row.total(), row.limitPrice());
                 checkResources(child, row.instrumentId(), row.side(), row.quantity(), row.currency(), execution.total());
                 resolved = row.resolved(Status.FILLED, execution.price(), execution.total(), now);
                 settle(resolved, now);
@@ -285,7 +293,7 @@ class SimulationService {
         }
     }
 
-    private Execution execution(String instrumentId, Side side, long quantity, Currency currency) {
+    private Execution execution(String instrumentId, Side side, long quantity, Currency currency, BigDecimal limitPrice) {
         market.requireRegularSession(instrumentId);
         var book = market.orderBook(instrumentId);
         requireFreshBook(book.receivedAt());
@@ -300,24 +308,66 @@ class SimulationService {
         if (askPrice.compareTo(bidPrice) <= 0) {
             throw conflict("정상 호가 범위를 확인할 수 없어요. 잠시 후 다시 시도해주세요.");
         }
-        var level = side == Side.BUY ? ask : bid;
-        if (level.quantity() == null || level.quantity() < quantity) {
-            throw conflict("확인 가능한 호가 잔량보다 수량이 많아요.");
+        List<MeritzMarketData.Level> levels = side == Side.BUY ? book.asks() : book.bids();
+        BigDecimal notional;
+        if (limitPrice == null) {
+            Long available = levels.get(0).quantity();
+            if (available == null || available < quantity) {
+                throw conflict("확인 가능한 호가 잔량보다 수량이 많아요.");
+            }
+            BigDecimal price = side == Side.BUY ? askPrice : bidPrice;
+            notional = price.multiply(BigDecimal.valueOf(quantity));
+        } else {
+            notional = matchPriceCondition(levels, side, quantity, limitPrice);
         }
-        BigDecimal price = side == Side.BUY ? askPrice : bidPrice;
-        BigDecimal total = price.multiply(BigDecimal.valueOf(quantity)).setScale(currency.scale(), RoundingMode.HALF_UP);
+        BigDecimal price = notional.divide(BigDecimal.valueOf(quantity), 10, RoundingMode.HALF_UP);
+        BigDecimal total = notional.setScale(currency.scale(), RoundingMode.HALF_UP);
         if (total.signum() <= 0 || total.precision() > 20) {
             throw conflict("지원하는 모의 주문 금액 범위를 벗어났어요.");
         }
         return new Execution(price, total, book.receivedAt());
     }
 
-    private void requirePriceWithin(Execution execution, Side side, BigDecimal limit) {
+    private static BigDecimal matchPriceCondition(List<MeritzMarketData.Level> levels, Side side, long quantity,
+                                                  BigDecimal limitPrice) {
+        BigDecimal notional = BigDecimal.ZERO;
+        BigDecimal previous = null;
+        long remaining = quantity;
+        for (var level : levels) {
+            BigDecimal price = sourceNumber(level.price());
+            if (worsePrice(side, price, limitPrice)) {
+                break;
+            }
+            if (previous != null && !worsePrice(side, price, previous)) {
+                throw conflict("정상 호가 범위를 확인할 수 없어요. 잠시 후 다시 시도해주세요.");
+            }
+            previous = price;
+            if (level.quantity() != null && level.quantity() > 0) {
+                long filled = Math.min(remaining, level.quantity());
+                notional = notional.add(price.multiply(BigDecimal.valueOf(filled)));
+                remaining -= filled;
+                if (remaining == 0) {
+                    return notional;
+                }
+            }
+        }
+        throw conflict("선택한 가격 범위의 호가 잔량이 부족해요. 가격이나 수량을 다시 확인해주세요.");
+    }
+
+    private void requireReviewedPrice(Execution execution, Side side, BigDecimal reviewedPrice,
+                                      BigDecimal reviewedTotal, BigDecimal limitPrice) {
         requireFreshBook(execution.receivedAt());
-        int compared = execution.price().compareTo(limit);
-        if ((side == Side.BUY && compared > 0) || (side == Side.SELL && compared < 0)) {
+        boolean moved = limitPrice == null
+                ? worsePrice(side, execution.price(), reviewedPrice)
+                : worsePrice(side, execution.total(), reviewedTotal);
+        if (moved) {
             throw conflict("호가가 확인한 주문 조건을 벗어났어요. 가격과 수량을 다시 확인해주세요.");
         }
+    }
+
+    private static boolean worsePrice(Side side, BigDecimal current, BigDecimal bound) {
+        int compared = current.compareTo(bound);
+        return side == Side.BUY ? compared > 0 : compared < 0;
     }
 
     private void requireFreshBook(Instant receivedAt) {
@@ -397,7 +447,7 @@ class SimulationService {
     }
 
     private static BigDecimal sourceNumber(String value) {
-        if (value == null || !value.matches("[0-9]{1,14}(\\.[0-9]{1,10})?")) {
+        if (value == null || !BOOK_PRICE.matcher(value).matches()) {
             throw conflict("모의 체결에 사용할 호가를 확인할 수 없어요.");
         }
         BigDecimal parsed = new BigDecimal(value);
@@ -405,6 +455,20 @@ class SimulationService {
             throw conflict("모의 체결에 사용할 호가를 확인할 수 없어요.");
         }
         return parsed;
+    }
+
+    private static BigDecimal inputLimitPrice(String value, Currency currency) {
+        if (value == null) {
+            return null;
+        }
+        if (!BOOK_PRICE.matcher(value).matches()) {
+            throw invalid("선택한 호가의 가격을 다시 확인해주세요.");
+        }
+        BigDecimal price = new BigDecimal(value).stripTrailingZeros();
+        if (price.signum() <= 0 || (currency == Currency.KRW && price.scale() > 0)) {
+            throw invalid("선택한 호가의 가격을 다시 확인해주세요.");
+        }
+        return price;
     }
 
     private static String identifier(String input) {

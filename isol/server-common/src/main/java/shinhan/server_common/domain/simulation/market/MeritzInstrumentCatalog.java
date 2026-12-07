@@ -9,6 +9,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.Collator;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -76,16 +77,23 @@ final class MeritzInstrumentCatalog {
     }
 
     List<Instrument> search(String query, String market, String assetType, int offset, int limit) {
+        return search(query, market, assetType, offset, limit, "marketCap");
+    }
+
+    List<Instrument> search(String query, String market, String assetType, int offset, int limit, String sort) {
         String term = query.toUpperCase(Locale.ROOT).strip();
         if ((!market.isEmpty() && !Set.of("KR", "US").contains(market))
                 || (!assetType.isEmpty() && !Set.of("STOCK", "ETF").contains(assetType))
+                || !Set.of("marketCap", "name").contains(sort)
                 || offset < 0 || limit < 1 || limit > 100 || term.length() > 80) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "종목 검색 조건을 확인해주세요.");
         }
         Map<String, BigDecimal> caps = marketCaps.get();
-        Comparator<Ranked> rank = Comparator
-                .comparing(Ranked::cap, Comparator.nullsLast(Comparator.reverseOrder()))
+        Comparator<Ranked> byName = Comparator
+                .<Ranked, String>comparing(row -> row.instrument().name(), Collator.getInstance(Locale.KOREAN))
                 .thenComparing(row -> row.instrument().id());
+        Comparator<Ranked> rank = sort.equals("name") ? byName : Comparator
+                .comparing(Ranked::cap, Comparator.nullsLast(Comparator.reverseOrder())).thenComparing(byName);
         if (!term.isEmpty()) {
             rank = Comparator.<Ranked>comparingInt(row -> relevance(row.instrument(), term)).thenComparing(rank);
         }

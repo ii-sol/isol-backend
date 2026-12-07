@@ -17,7 +17,8 @@ class SimulationSchemaConfiguration {
         var initializer = new DataSourceInitializer();
         initializer.setDataSource(dataSource);
         initializer.setDatabasePopulator(new ResourceDatabasePopulator(
-                new ClassPathResource("db/simulation/V1__paper_investment.sql")));
+                new ClassPathResource("db/simulation/V1__paper_investment.sql"),
+                new ClassPathResource("db/simulation/V2__order_price_condition.sql")));
         return initializer;
     }
 }

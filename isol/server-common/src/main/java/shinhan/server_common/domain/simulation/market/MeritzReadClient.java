@@ -31,6 +31,7 @@ final class MeritzReadClient {
     enum Endpoint {
         KR_QUOTE("/market/v1/prices"),
         US_QUOTE("/market/v1/overseas/prices"),
+        US_AFTER_QUOTE("/market/v1/overseas/prices/after"),
         KR_DAILY("/market/v1/candles/days"),
         KR_MINUTES("/market/v1/candles/minutes"),
         US_DAILY("/market/v1/overseas/candles/days"),

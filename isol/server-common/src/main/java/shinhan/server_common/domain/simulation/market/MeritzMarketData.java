@@ -1,7 +1,10 @@
 package shinhan.server_common.domain.simulation.market;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Clock;
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -11,6 +14,7 @@ import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -32,6 +36,7 @@ public class MeritzMarketData implements MarketData {
     private static final ZoneId NEW_YORK = ZoneId.of("America/New_York");
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss");
+    private static final DateTimeFormatter SOURCE_TIME = TIME.withResolverStyle(ResolverStyle.STRICT);
     private static final String SOURCE = "MERITZ_REST";
     private static final int MAX_DAILY_PAGES = 5;
     private static final long DAILY_CONTINUATION_BUDGET_NANOS = Duration.ofMillis(1500).toNanos();
@@ -67,8 +72,27 @@ public class MeritzMarketData implements MarketData {
     public record OrderBook(String instrumentId, String currency, List<Level> asks, List<Level> bids,
                             String source, Instant receivedAt, boolean delayed) {}
     public record FxRate(BigDecimal krwPerUsd, LocalDate rateDate) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Quote(String instrumentId, String currency, String price, String source,
-                        Instant receivedAt, boolean delayed) {}
+                        Instant receivedAt, boolean delayed,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String previousClose,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String changeAmount,
+                        @JsonInclude(JsonInclude.Include.NON_NULL) String changePercent) {
+        public Quote(String instrumentId, String currency, String price, String source,
+                Instant receivedAt, boolean delayed) {
+            this(instrumentId, currency, price, source, receivedAt, delayed, null, null, null);
+        }
+
+        Quote withoutDetails() {
+            return new Quote(instrumentId, currency, price, source, receivedAt, delayed);
+        }
+    }
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ExtendedHours(String phase, ExtendedQuote quote) {}
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ExtendedQuote(String session, String price, String changeAmount, String changePercent,
+                                String referencePrice, String reference, Instant observedAt, Instant receivedAt,
+                                String source, boolean delayed) {}
     public record Candle(Instant startsAt, LocalDate tradingDate, String open, String high,
                          String low, String close, String volume) {}
     public record Candles(List<Candle> items, String source, boolean delayed) {}
@@ -80,8 +104,8 @@ public class MeritzMarketData implements MarketData {
     }
 
     @Override
-    public List<Instrument> search(String query, String market, String assetType, int offset, int limit) {
-        return catalog.search(query, market, assetType, offset, limit);
+    public List<Instrument> search(String query, String market, String assetType, int offset, int limit, String sort) {
+        return catalog.search(query, market, assetType, offset, limit, sort);
     }
 
     @Override
@@ -93,8 +117,141 @@ public class MeritzMarketData implements MarketData {
         if (price == null || !matchesSymbol(quote, instrument, true)) {
             throw MeritzReadClient.unavailable("이 종목의 메리츠 현재가를 확인할 수 없습니다.");
         }
+        BigDecimal previousClose = positive(quote, domestic(instrument) ? "sdpr" : "prdy_clpr");
+        PriceChange change = changeFromProvider(quote, price, previousClose, "");
         return new Quote(instrument.id(), instrument.currency(), price.toPlainString(), SOURCE, result.receivedAt(),
-                explicitDelay(quote));
+                explicitDelay(quote), decimal(change.reference()), decimal(change.amount()), decimal(change.percent()));
+    }
+
+    @Override
+    public ExtendedHours extendedQuote(String id) {
+        Instrument instrument = instrument(id);
+        if (domestic(instrument)) {
+            return new ExtendedHours(UsMarketSession.UNSUPPORTED.name(), null);
+        }
+        ZonedDateTime eastern = clock.instant().atZone(NEW_YORK);
+        UsMarketSession phase = UsMarketSession.at(eastern);
+        ExtendedQuote quote = switch (phase) {
+            case PRE -> preMarketQuote(instrument, eastern.toLocalDate());
+            case AFTER, CLOSED -> afterMarketQuote(instrument);
+            default -> null;
+        };
+        return new ExtendedHours(phase.name(), quote);
+    }
+
+    private ExtendedQuote preMarketQuote(Instrument instrument, LocalDate easternDay) {
+        long startedAt = System.nanoTime();
+        Snapshot result = read(Endpoint.US_MINUTES, minuteParams(instrument), 12);
+        Instant observedAt = null;
+        JsonNode latest = null;
+        for (JsonNode row : result.data()) {
+            if (!matchesSymbol(row, instrument, false) || positive(row, "prpr") == null) {
+                continue;
+            }
+            LocalDate koreanDay = parseDate(text(row, "korea_date"));
+            if (koreanDay == null) {
+                continue;
+            }
+            try {
+                LocalTime koreanTime = LocalTime.parse(text(row, "korea_hour"), SOURCE_TIME);
+                Instant barTime = koreanDay.atTime(koreanTime).atZone(SEOUL).toInstant();
+                ZonedDateTime barEastern = barTime.atZone(NEW_YORK);
+                if (barEastern.toLocalDate().equals(easternDay) && UsMarketSession.at(barEastern) == UsMarketSession.PRE
+                        && !barTime.isAfter(result.receivedAt()) && (observedAt == null || barTime.isAfter(observedAt))) {
+                    latest = row;
+                    observedAt = barTime;
+                }
+            } catch (DateTimeException invalid) {
+                // Undated or invalid rows cannot identify a pre-market trade.
+            }
+        }
+        if (latest == null) {
+            return null;
+        }
+        BigDecimal price = positive(latest, "prpr");
+        // A second provider call fits the role's deadline only after a fast first read.
+        BigDecimal previous = System.nanoTime() - startedAt < DAILY_CONTINUATION_BUDGET_NANOS
+                ? previousUsClose(instrument, UsMarketSession.previousTradingDay(easternDay)) : null;
+        PriceChange change = changeFromReference(price, previous);
+        boolean delayed = explicitDelay(latest) || observedAt.isBefore(result.receivedAt().minusSeconds(180));
+        return new ExtendedQuote("PRE", price.toPlainString(), decimal(change.amount()), decimal(change.percent()),
+                decimal(previous), previous == null ? null : "REGULAR_PRICE", observedAt, result.receivedAt(),
+                "MERITZ_REST_MINUTE", delayed);
+    }
+
+    private BigDecimal previousUsClose(Instrument instrument, LocalDate previousDay) {
+        if (previousDay == null) {
+            return null;
+        }
+        try {
+            for (JsonNode row : read(Endpoint.US_DAILY, dailyParams(instrument), 60).data()) {
+                if (previousDay.equals(candleDate(row)) && matchesSymbol(row, instrument, false)) {
+                    return positive(row, "stck_clpr", "prpr", "stck_prpr");
+                }
+            }
+        } catch (ResponseStatusException error) {
+            if (error.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) {
+                throw error;
+            }
+        }
+        return null;
+    }
+
+    private ExtendedQuote afterMarketQuote(Instrument instrument) {
+        Snapshot result = read(Endpoint.US_AFTER_QUOTE, params(instrument), 12);
+        JsonNode row = first(result.data());
+        BigDecimal price = positive(row, "mkt_aft_prpr");
+        if (price == null || !matchesSymbol(row, instrument, true)) {
+            return null;
+        }
+        PriceChange change = changeFromProvider(row, price, null, "mkt_aft_");
+        // Meritz returns a snapshot without the exchange time or trading date.
+        return new ExtendedQuote("AFTER", price.toPlainString(), decimal(change.amount()), decimal(change.percent()),
+                decimal(change.reference()), change.reference() == null && change.percent() == null ? null : "SOURCE_PREVIOUS_CLOSE",
+                null, result.receivedAt(), "MERITZ_REST_AFTER", explicitDelay(row));
+    }
+
+    private static PriceChange changeFromProvider(JsonNode row, BigDecimal price, BigDecimal previous, String prefix) {
+        if (previous != null) {
+            return changeFromReference(price, previous);
+        }
+        String sign = text(row, prefix + "prdy_vrss_sign");
+        BigDecimal amount = signedChange(row, prefix + "prdy_vrss", sign);
+        BigDecimal percent = signedChange(row, prefix + "prdy_ctrt", sign);
+        if (amount == null) {
+            return new PriceChange(null, null, percent);
+        }
+        BigDecimal inferred = price.subtract(amount);
+        if (inferred.signum() <= 0) {
+            return new PriceChange(null, null, null);
+        }
+        return percent == null ? changeFromReference(price, inferred) : new PriceChange(inferred, amount, percent);
+    }
+
+    private static PriceChange changeFromReference(BigDecimal price, BigDecimal reference) {
+        if (reference == null) {
+            return new PriceChange(null, null, null);
+        }
+        BigDecimal amount = price.subtract(reference);
+        BigDecimal percent = amount.movePointRight(2).divide(reference, 4, RoundingMode.HALF_UP);
+        return new PriceChange(reference, amount, percent);
+    }
+
+    private static BigDecimal signedChange(JsonNode row, String key, String sign) {
+        BigDecimal value = number(row, key);
+        if (value == null || value.signum() == 0) {
+            return value;
+        }
+        return switch (sign) {
+            case "1", "2" -> value.signum() > 0 ? value : null;
+            case "4", "5" -> value.abs().negate();
+            case "3" -> null;
+            default -> value.signum() < 0 || text(row, key).startsWith("+") ? value : null;
+        };
+    }
+
+    private static String decimal(BigDecimal value) {
+        return value == null ? null : value.stripTrailingZeros().toPlainString();
     }
 
     @Override
@@ -159,10 +316,8 @@ public class MeritzMarketData implements MarketData {
         if (!minute) {
             return dailyCandles(instrument);
         }
-        var parameters = new HashMap<>(params(instrument));
-        parameters.put("hour_cls_code", "60");
         Snapshot result = read(domestic(instrument) ? Endpoint.KR_MINUTES : Endpoint.US_MINUTES,
-                Map.copyOf(parameters), 12);
+                minuteParams(instrument), 12);
         NavigableMap<Instant, Candle> byTime = new TreeMap<>();
         LocalDate today = result.receivedAt().atZone(SEOUL).toLocalDate();
         LocalDate inferredDay = domestic(instrument) && missingDates(result.data())
@@ -252,6 +407,12 @@ public class MeritzMarketData implements MarketData {
 
     private static Endpoint dailyEndpoint(Instrument instrument) {
         return domestic(instrument) ? Endpoint.KR_DAILY : Endpoint.US_DAILY;
+    }
+
+    private static Map<String, String> minuteParams(Instrument instrument) {
+        var parameters = new HashMap<>(params(instrument));
+        parameters.put("hour_cls_code", "60");
+        return Map.copyOf(parameters);
     }
 
     private static Map<String, String> dailyParams(Instrument instrument) {
@@ -439,7 +600,7 @@ public class MeritzMarketData implements MarketData {
     private static BigDecimal number(JsonNode row, String... keys) {
         for (String key : keys) {
             String value = text(row, key).replace(",", "");
-            if (value.matches("-?[0-9]{1,20}(\\.[0-9]{1,12})?")) {
+            if (value.matches("[+-]?[0-9]{1,20}(\\.[0-9]{1,12})?")) {
                 return new BigDecimal(value);
             }
         }
@@ -457,4 +618,5 @@ public class MeritzMarketData implements MarketData {
         }
     }
     private record Request(Endpoint endpoint, Map<String, String> params, long slot) {}
+    private record PriceChange(BigDecimal reference, BigDecimal amount, BigDecimal percent) {}
 }
