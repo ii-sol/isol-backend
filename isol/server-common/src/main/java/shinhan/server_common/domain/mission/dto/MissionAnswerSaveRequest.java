@@ -22,5 +22,9 @@ public class MissionAnswerSaveRequest {
     @Max(value = 9999999999L, message = "고유번호 형식은 10자리 자연수입니다.")
     private long parentsSn;
     @NotNull(message = "미션 요청에 응답해주세요.")
-    private boolean answer;
+    private Boolean answer;
+
+    public boolean isAnswer() {
+        return Boolean.TRUE.equals(answer);
+    }
 }

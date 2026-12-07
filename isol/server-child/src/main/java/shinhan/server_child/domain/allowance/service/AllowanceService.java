@@ -8,49 +8,40 @@ import shinhan.server_common.domain.allowance.dto.child.MonthlyAllowanceFindOneR
 import shinhan.server_common.domain.allowance.dto.child.TemporalAllowanceSaveOneRequest;
 import shinhan.server_common.domain.allowance.dto.child.TemporalChildAllowanceFindAllResponse;
 import shinhan.server_common.domain.allowance.dto.child.UnAcceptTemporalAllowanceFindAllResponse;
-import shinhan.server_common.domain.allowance.entity.TemporalAllowance;
 import shinhan.server_common.domain.allowance.repository.MonthlyAllowanceRepository;
 import shinhan.server_common.domain.allowance.repository.TemporalAllowanceRepository;
-import shinhan.server_common.global.exception.CustomException;
-import shinhan.server_common.global.exception.ErrorCode;
+import shinhan.server_common.domain.allowance.service.TemporalAllowanceWorkflow;
+import shinhan.server_common.domain.user.repository.FamilyRepository;
+import shinhan.server_common.global.utils.scheduler.SchedulerUtils;
 import shinhan.server_common.global.utils.user.UserUtils;
 
-import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
-@Transactional
+@Transactional(value = "allowanceTransactionManager", readOnly = true)
 public class AllowanceService {
 
     private final MonthlyAllowanceRepository monthlyAllowanceRepository;
     private final TemporalAllowanceRepository temporalAllowanceRepository;
     private final UserUtils userUtils;
+    private final TemporalAllowanceWorkflow workflow;
+    private final FamilyRepository families;
+    private final SchedulerUtils schedule;
 
     //자식 - 용돈 조르기 신청 여기서 tempUser = 자식
+    @Transactional("allowanceTransactionManager")
     public void saveTemporalAllowance(Long userSerialNumber, Long psn, TemporalAllowanceSaveOneRequest request) {
-        // TemporalAllowance 객체 생성
-        TemporalAllowance temporalAllowance = TemporalAllowance.builder()
-                .parentsSerialNumber(psn)
-                .childSerialNumber(userSerialNumber)
-                .content(request.getContent())
-                .price(request.getAmount())
-                .createDate(LocalDateTime.now())
-                .status(1)
-                .build();
-
-        temporalAllowanceRepository.save(temporalAllowance);
-
+        workflow.request(userSerialNumber, psn, request.getContent(), request.getAmount());
     }
 
     //자식 - 용돈 조르기 취소하기
-    public void cancleTemporalAllowance(Integer temporalAllowanceId) {
-        TemporalAllowance findTemporalAllowance = temporalAllowanceRepository.findById(temporalAllowanceId)
-                .orElseThrow(()-> new CustomException(ErrorCode.NOT_FOUND_TEMPORAL_ALLOWANCE));
-        findTemporalAllowance.setStatus(6);
-        temporalAllowanceRepository.save(findTemporalAllowance);
+    @Transactional("allowanceTransactionManager")
+    public void cancelTemporalAllowance(long actor, int temporalAllowanceId) {
+        workflow.cancel(actor, temporalAllowanceId);
     }
 
     //자식 용돈 조르기 내역 조회 (과거)
@@ -77,14 +68,21 @@ public class AllowanceService {
 
     //정기 용돈 조회하기 ( 현재 )
     public List<MonthlyAllowanceFindOneResponse> findChildMonthlyAllowances(Long userSerialNumber) {
-        //앞에 tempUser가 맞는지 확인하는거 코드 밑에 getUser사용한다던지
+        var cutover = schedule.paymentCutover();
+        if (cutover.isEmpty()) {
+            return List.of();
+        }
+        var today = schedule.now().toLocalDate();
+        var linkedParents = families.findParentsInfo(userSerialNumber).stream()
+                .collect(Collectors.toMap(parent -> parent.getSn(), Function.identity(), (first, second) -> first));
         return monthlyAllowanceRepository.findByChildSerialNumberAndStatus(userSerialNumber, 3)
-                .stream().map(allowance ->{
-                    String parentsName = userUtils.getParentsAlias(userSerialNumber, allowance.getParentsSerialNumber());
-                    long period = ChronoUnit.MONTHS.between(allowance.getCreateDate(), allowance.getDueDate());
-                    return MonthlyAllowanceFindOneResponse.of(allowance, (int)period, parentsName);
-                })
+                .stream().filter(allowance -> linkedParents.containsKey(allowance.getParentsSerialNumber())
+                        && !allowance.getCreateDate().isBefore(cutover.get())
+                        && !allowance.getDueDate().toLocalDate().isBefore(today))
+                .map(allowance -> MonthlyAllowanceFindOneResponse.of(allowance,
+                        schedule.monthsBetween(allowance.getCreateDate().toLocalDate(),
+                                allowance.getDueDate().toLocalDate()),
+                        linkedParents.get(allowance.getParentsSerialNumber()).getName()))
                 .toList();
-
     }
 }

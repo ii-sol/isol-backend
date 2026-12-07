@@ -14,8 +14,6 @@ import reactor.netty.http.client.HttpClient;
 public class WebClientConfig {
     HttpClient httpClient = HttpClient.create()
         .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, 1000);
-    @Value("${DATA.GO.KR.KEY}")
-    private String DataKey;
     @Value("${PROD}")
     private String PROD;
     @Value("${appsecret}")

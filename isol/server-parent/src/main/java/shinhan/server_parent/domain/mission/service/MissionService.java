@@ -1,15 +1,18 @@
 package shinhan.server_parent.domain.mission.service;
 
-import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.coyote.BadRequestException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.mission.dto.MissionAnswerSaveRequest;
 import shinhan.server_common.domain.mission.dto.MissionFindOneResponse;
 import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.user.service.FamilyAccess;
 import shinhan.server_common.global.utils.user.UserUtils;
 
 import java.sql.Timestamp;
@@ -21,20 +24,23 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @AllArgsConstructor
-@Transactional
+@Transactional("missionTransactionManager")
 public class MissionService {
 
     private final MissionRepository missionRepository;
     private final UserUtils userUtils;
+    private final FamilyAccess access;
 
-    public MissionFindOneResponse getMission(int id) {
+    public MissionFindOneResponse getMission(long actor, int id) {
         Mission mission = missionRepository.findById(id)
-                .orElseThrow(() -> new NoSuchElementException("미션이 존재하지 않습니다."));
-
+                .filter(row -> row.getParentsSn() == actor)
+                .orElseThrow(MissionService::missing);
+        access.requireLinkedParent(actor, mission.getChildSn());
         return mission.convertToMissionFindOneResponse();
     }
 
     public List<MissionFindOneResponse> getMissions(long childSn, long parentsSn, int s1, int s2) {
+        access.requireLinkedParent(parentsSn, childSn);
         List<Mission> missions = missionRepository.findParentsMissions(childSn, parentsSn, s1, s2);
         return missions.stream()
                 .map(Mission::convertToMissionFindOneResponse)
@@ -42,6 +48,7 @@ public class MissionService {
     }
 
     public List<MissionFindOneResponse> getMissions(long childSn, long parentsSn, int s) {
+        access.requireLinkedParent(parentsSn, childSn);
         List<Mission> missions = missionRepository.findParentsMissions(childSn, parentsSn, s);
         return missions.stream()
                 .map(Mission::convertToMissionFindOneResponse)
@@ -49,6 +56,7 @@ public class MissionService {
     }
 
     public List<MissionFindOneResponse> getMissionsHistory(long childSn, long parentsSn, int year, int month, Integer status) {
+        access.requireLinkedParent(parentsSn, childSn);
         List<Mission> missions = null;
 
         if (status == null) {
@@ -62,8 +70,11 @@ public class MissionService {
                 .collect(Collectors.toList());
     }
 
-    public MissionFindOneResponse createMission(MissionSaveRequest missionSaveRequest) {
-
+    public MissionFindOneResponse createMission(long actor, MissionSaveRequest missionSaveRequest) {
+        if (actor != missionSaveRequest.getParentsSn()) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "미션을 등록할 권한이 없습니다.");
+        }
+        access.requireLinkedParent(actor, missionSaveRequest.getChildSn());
         Mission mission = Mission.builder()
                 .childSn(missionSaveRequest.getChildSn())
                 .parentsSn(missionSaveRequest.getParentsSn())
@@ -77,9 +88,14 @@ public class MissionService {
         return missionRepository.save(mission).convertToMissionFindOneResponse();
     }
 
-    public MissionFindOneResponse updateMission(MissionAnswerSaveRequest missionAnswerSaveRequest) throws BadRequestException {
-        Mission mission = missionRepository.findById(missionAnswerSaveRequest.getId())
-                .orElseThrow(() -> new NoSuchElementException("미션이 존재하지 않습니다."));
+    public MissionFindOneResponse updateMission(long actor, MissionAnswerSaveRequest missionAnswerSaveRequest)
+            throws BadRequestException {
+        Mission mission = missionRepository.findLockedById(missionAnswerSaveRequest.getId())
+                .filter(row -> row.getParentsSn() == actor)
+                .filter(row -> row.getParentsSn() == missionAnswerSaveRequest.getParentsSn()
+                        && row.getChildSn() == missionAnswerSaveRequest.getChildSn())
+                .orElseThrow(MissionService::missing);
+        access.requireLinkedParent(actor, mission.getChildSn());
 
         if (missionAnswerSaveRequest.isAnswer()) {
             if (mission.getStatus() == 1) {
@@ -87,7 +103,7 @@ public class MissionService {
                 return missionRepository.save(mission).convertToMissionFindOneResponse();
             } else if (mission.getStatus() == 6) {
                 mission.setStatus(4);
-                userUtils.updateScore(missionAnswerSaveRequest.getChildSn(), 1);
+                userUtils.updateScore(mission.getChildSn(), 1);
                 missionRepository.updateMissionExpiration();
                 return missionRepository.findById(missionRepository.save(mission).getId()).get().convertToMissionFindOneResponse();
             }
@@ -100,5 +116,9 @@ public class MissionService {
         }
 
         throw new BadRequestException("잘못된 사용자 요청입니다.");
+    }
+
+    private static NoSuchElementException missing() {
+        return new NoSuchElementException("미션이 존재하지 않습니다.");
     }
 }

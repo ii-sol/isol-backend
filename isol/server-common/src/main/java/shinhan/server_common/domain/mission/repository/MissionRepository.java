@@ -1,15 +1,22 @@
 package shinhan.server_common.domain.mission.repository;
 
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import shinhan.server_common.domain.mission.entity.Mission;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface MissionRepository extends JpaRepository<Mission, Integer> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM Mission m WHERE m.id = :id")
+    Optional<Mission> findLockedById(@Param("id") int id);
 
     @Query("SELECT m " +
             "FROM Mission m " +

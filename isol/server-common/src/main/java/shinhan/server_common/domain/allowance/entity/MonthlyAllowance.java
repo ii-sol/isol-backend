@@ -42,4 +42,13 @@ public class MonthlyAllowance {
         this.dueDate = dueDate;
         this.status = status;
     }
+
+    public void changeTerms(int amount, LocalDateTime end) {
+        this.price = amount;
+        this.dueDate = end;
+    }
+
+    public void changeStatus(int nextStatus) {
+        this.status = nextStatus;
+    }
 }

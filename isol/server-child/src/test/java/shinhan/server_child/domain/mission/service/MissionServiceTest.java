@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.doThrow;
 
 import java.util.Collections;
 import java.util.List;
@@ -17,17 +19,23 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.mission.dto.MissionAnswerSaveRequest;
 import shinhan.server_common.domain.mission.dto.MissionFindOneResponse;
 import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.user.service.FamilyAccess;
 
 @ExtendWith(MockitoExtension.class)
 class MissionServiceTest {
 
     @Mock
     private MissionRepository missionRepository;
+
+    @Mock
+    private FamilyAccess access;
 
     @InjectMocks
     private MissionService missionService;
@@ -59,6 +67,13 @@ class MissionServiceTest {
         lenient().when(missionRepository.findById(4)).thenReturn(Optional.of(mission4));
         lenient().when(missionRepository.findById(5)).thenReturn(Optional.of(mission5));
         lenient().when(missionRepository.findById(6)).thenReturn(Optional.of(mission6));
+
+        lenient().when(missionRepository.findLockedById(1)).thenReturn(Optional.of(mission1));
+        lenient().when(missionRepository.findLockedById(2)).thenReturn(Optional.of(mission2));
+        lenient().when(missionRepository.findLockedById(3)).thenReturn(Optional.of(mission3));
+        lenient().when(missionRepository.findLockedById(4)).thenReturn(Optional.of(mission4));
+        lenient().when(missionRepository.findLockedById(5)).thenReturn(Optional.of(mission5));
+        lenient().when(missionRepository.findLockedById(6)).thenReturn(Optional.of(mission6));
     }
 
     @Test
@@ -68,7 +83,7 @@ class MissionServiceTest {
 
     @Test
     void getMission_WhenMissionExists_ShouldReturnMissionFindOneResponse() {
-        MissionFindOneResponse result = missionService.getMission(1);
+        MissionFindOneResponse result = missionService.getMission(childSn, 1);
 
         assertThat(result.getId()).isEqualTo(mission1.getId());
     }
@@ -77,7 +92,7 @@ class MissionServiceTest {
     void getMission_WhenMissionDoesNotExists_ShouldThrowNoSuchElementException() {
         when(missionRepository.findById(100)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> missionService.getMission(100))
+        assertThatThrownBy(() -> missionService.getMission(childSn, 100))
             .isInstanceOf(NoSuchElementException.class)
             .hasMessage("미션이 존재하지 않습니다.");
     }
@@ -170,7 +185,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(any(Mission.class))).thenReturn(mission1);
 
-        MissionFindOneResponse result = missionService.createMission(missionSaveRequest);
+        MissionFindOneResponse result = missionService.createMission(childSn, missionSaveRequest);
 
         assertThat(result.getId()).isEqualTo(mission1.getId());
         assertThat(result.getStatus()).isEqualTo(mission1.getStatus());
@@ -188,7 +203,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission2)).thenReturn(mission2);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(childSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(3);
     }
@@ -205,7 +220,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission3)).thenReturn(mission3);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(childSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(6);
     }
@@ -222,7 +237,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission2)).thenReturn(mission2);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(childSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(5);
     }
@@ -239,7 +254,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission3)).thenReturn(mission3);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(childSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(5);
     }
@@ -253,7 +268,7 @@ class MissionServiceTest {
             .answer(true)
             .build();
 
-        assertThatThrownBy(() -> missionService.updateMission(missionAnswerSaveRequest))
+        assertThatThrownBy(() -> missionService.updateMission(childSn, missionAnswerSaveRequest))
             .isInstanceOf(NoSuchElementException.class)
             .hasMessage("미션이 존재하지 않습니다.");
     }
@@ -267,8 +282,35 @@ class MissionServiceTest {
             .answer(true)
             .build();
 
-        assertThatThrownBy(() -> missionService.updateMission(missionAnswerSaveRequest))
+        assertThatThrownBy(() -> missionService.updateMission(childSn, missionAnswerSaveRequest))
             .isInstanceOf(BadRequestException.class)
             .hasMessage("잘못된 사용자 요청입니다.");
+    }
+
+    @Test
+    void rejectsAnotherChildsRecordAndForgedParentFields() {
+        MissionAnswerSaveRequest wrongChild = MissionAnswerSaveRequest.builder()
+            .id(2).childSn(childSn + 2).parentsSn(parentsSn).answer(true).build();
+        MissionAnswerSaveRequest wrongParent = MissionAnswerSaveRequest.builder()
+            .id(2).childSn(childSn).parentsSn(parentsSn + 2).answer(true).build();
+
+        assertThatThrownBy(() -> missionService.updateMission(childSn + 2, wrongChild))
+            .isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> missionService.updateMission(childSn, wrongParent))
+            .isInstanceOf(NoSuchElementException.class);
+        assertThat(mission2.getStatus()).isEqualTo(2);
+        verifyNoInteractions(access);
+    }
+
+    @Test
+    void rejectsAnAssignmentResponseAfterFamilyUnlink() {
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(access).requireLinkedParent(parentsSn, childSn);
+        MissionAnswerSaveRequest response = MissionAnswerSaveRequest.builder()
+            .id(2).childSn(childSn).parentsSn(parentsSn).answer(true).build();
+
+        assertThatThrownBy(() -> missionService.updateMission(childSn, response))
+            .isInstanceOfSatisfying(ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThat(mission2.getStatus()).isEqualTo(2);
     }
 }

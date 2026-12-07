@@ -1,8 +1,10 @@
 package shinhan.server_common.domain.account.controller;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.dto.*;
 import shinhan.server_common.domain.account.service.AccountService;
 import shinhan.server_common.global.exception.AuthException;
@@ -15,7 +17,6 @@ import static shinhan.server_common.global.utils.ApiUtils.success;
 
 @RestController
 @RequestMapping("/api/account")
-@Slf4j
 @RequiredArgsConstructor
 public class AccountController {
 
@@ -25,24 +26,30 @@ public class AccountController {
     //계좌 개별 조회하기
     @GetMapping("/{status}")
     public ApiUtils.ApiResult findAccount(@PathVariable("status") Integer status) throws AuthException {
-        Long loginUserSerialNumber = jwtService.getUserInfo().getSn();
-        System.out.println(loginUserSerialNumber);
+        long loginUserSerialNumber = actor();
         AccountFindOneResponse response = accountService.findAccount(loginUserSerialNumber, status);
         return success(response);
     }
 
     //이체하기 - 공통
     @PostMapping("transmit")
-    public ApiUtils.ApiResult transmitMoney(@RequestBody AccountTransmitOneRequest transferRequest) throws AuthException {
-        Long loginUserSerialNumber = jwtService.getUserInfo().getSn();
-        AccountTransmitOneResponse response = accountService.transferMoney(loginUserSerialNumber, transferRequest);
+    public ApiUtils.ApiResult transmitMoney(@RequestBody LegacyTransferRequest input,
+                                           @RequestHeader(name = "Idempotency-Key", required = false) String key)
+            throws AuthException {
+        long actor = actor();
+        if (!AccountTransferController.isInteger(input.sendStatus()) || !AccountTransferController.isInteger(input.amount())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "출금 계좌와 원 단위 송금 금액을 확인해주세요.");
+        }
+        var request = new AccountTransmitOneRequest(input.receiverAccountNum(), input.sendStatus().intValue(),
+                input.amount().intValue());
+        AccountTransmitOneResponse response = accountService.transferMoney(actor, request, key);
         return success(response);
     }
 
     //계좌 내역 보기 => 공통 : response 형태 이게 맞나 모르겠
     @GetMapping("history")
     public ApiUtils.ApiResult findAccountHistory(@RequestParam("year") Integer year, @RequestParam("month") Integer month, @RequestParam("status") Integer status) throws AuthException {
-        Long loginUserSerialNumber = jwtService.getUserInfo().getSn();
+        long loginUserSerialNumber = actor();
         List<AccountHistoryFindAllResponse> response = accountService.findAccountHistory(loginUserSerialNumber, year, month, status);
         return success(response);
 
@@ -51,17 +58,26 @@ public class AccountController {
     //부모가 아이 계좌 조회
     @GetMapping("find/{csn}")
     public ApiUtils.ApiResult findChildAccount(@PathVariable("csn") Long csn) throws AuthException {
-        Long loginUserSerialNumber = jwtService.getUserInfo().getSn();
-        ChildAccountFindOneResponse response = accountService.findChildAccount(csn, 2);
+        ChildAccountFindOneResponse response = accountService.findChildAccountForParent(actor(), csn);
         return success(response);
     }
 
     //부모가 아이의 계좌 내역 조회
     @GetMapping("find/history")
     public ApiUtils.ApiResult findChildAccountHistory(@RequestParam("csn") Long csn, @RequestParam("year") Integer year, @RequestParam("month") Integer month, @RequestParam("status") Integer status) throws AuthException {
-        Long loginUserSerialNumber = jwtService.getUserInfo().getSn();
-        List<AccountHistoryFindAllResponse> response = accountService.findAccountHistory(csn ,year, month, status);
+        List<AccountHistoryFindAllResponse> response = accountService.findChildHistoryForParent(actor(), csn,
+                year, month, status);
         return success(response);
 
     }
+
+    private long actor() throws AuthException {
+        var actor = jwtService.getUserInfo();
+        if (actor.getName() == null) {
+            throw new AuthException("Access token required");
+        }
+        return actor.getSn();
+    }
+
+    record LegacyTransferRequest(String receiverAccountNum, JsonNode sendStatus, JsonNode amount) {}
 }

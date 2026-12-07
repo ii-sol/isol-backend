@@ -1,14 +1,31 @@
 package shinhan.server_common.domain.allowance.repository;
 
+import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import org.springframework.stereotype.Repository;
 import shinhan.server_common.domain.allowance.entity.TemporalAllowance;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface TemporalAllowanceRepository extends JpaRepository<TemporalAllowance, Integer>{
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT t FROM TemporalAllowance t WHERE t.id = :id")
+    Optional<TemporalAllowance> findLocked(@Param("id") int id);
+
+    List<TemporalAllowance> findByChildSerialNumberOrderByIdDesc(long childId, Pageable page);
+
+    @Query("""
+            SELECT t FROM TemporalAllowance t WHERE t.childSerialNumber = :childId AND t.parentsSerialNumber = :parentId
+            ORDER BY CASE WHEN t.status IN (1, 7, 8) THEN 0 ELSE 1 END, t.id DESC
+            """)
+    List<TemporalAllowance> findParentInbox(@Param("childId") long childId, @Param("parentId") long parentId, Pageable page);
+
+    List<TemporalAllowance> findTop50ByStatusOrderByIdAsc(int status);
 
     List<TemporalAllowance> findByChildSerialNumberAndStatus(Long userSerialNumber, Integer status);
 

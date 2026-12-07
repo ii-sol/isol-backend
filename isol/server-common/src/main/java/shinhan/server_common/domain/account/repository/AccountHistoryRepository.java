@@ -17,4 +17,9 @@ public interface AccountHistoryRepository extends JpaRepository<AccountHistory, 
             @Param("accountNum") String accountNum,
             @Param("start") LocalDateTime start,
             @Param("end") LocalDateTime end);
+
+    @Query("SELECT a FROM AccountHistory a WHERE a.receiverAccountNum = :accountNum "
+            + "AND a.messageCode IN (3, 4) AND a.amount > 0 AND a.createDate >= :start AND a.createDate < :end")
+    List<AccountHistory> findAllowanceReceipts(@Param("accountNum") String accountNum,
+            @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 }

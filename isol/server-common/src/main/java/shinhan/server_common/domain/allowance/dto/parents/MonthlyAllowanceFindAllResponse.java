@@ -18,14 +18,16 @@ public class MonthlyAllowanceFindAllResponse {
     private int period;
     private LocalDateTime createDate;
     private LocalDateTime dueDate;
+    private boolean paymentsEnabled;
 
-    public static MonthlyAllowanceFindAllResponse of(MonthlyAllowance allowance, Integer period){
+    public static MonthlyAllowanceFindAllResponse of(MonthlyAllowance allowance, int period, boolean paymentsEnabled) {
         return MonthlyAllowanceFindAllResponse.builder()
                 .id(allowance.getId())
                 .amount(allowance.getPrice())
                 .period(period)
                 .createDate(allowance.getCreateDate())
                 .dueDate(allowance.getDueDate())
+                .paymentsEnabled(paymentsEnabled)
                 .build();
     }
 }

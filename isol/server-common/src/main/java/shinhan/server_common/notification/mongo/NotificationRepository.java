@@ -7,7 +7,7 @@ import java.util.List;
 
 public interface NotificationRepository extends MongoRepository<Notification, Integer> {
 
-    public void deleteByNotificationSerialNumber(String notificationSerialNumber);
+    void deleteByNotificationSerialNumberAndReceiverSerialNumber(String notificationSerialNumber, Long receiverSerialNumber);
 
     public void deleteByReceiverSerialNumber(Long receiverSerialNumber);
 

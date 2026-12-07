@@ -33,7 +33,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         try {
             token = jwtService.getAccessToken();
         } catch (NullPointerException | ExpiredJwtException | StringIndexOutOfBoundsException e) {
-            sendErrorResponse(response, e.getMessage(), HttpStatus.UNAUTHORIZED);
+            sendErrorResponse(response, "Access token required", HttpStatus.UNAUTHORIZED);
             return;
         }
 
@@ -46,7 +46,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 Authentication authentication = jwtService.getAuthentication(token);
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             } catch (Exception e) {
-                sendErrorResponse(response, e.getMessage(), HttpStatus.UNAUTHORIZED);
+                sendErrorResponse(response, "Invalid or expired access token", HttpStatus.UNAUTHORIZED);
                 return;
             }
         } else {

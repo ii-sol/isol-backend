@@ -1,17 +1,13 @@
 package shinhan.server_common.domain.account.service;
 
-import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import shinhan.server_common.domain.account.dto.*;
 import shinhan.server_common.domain.account.entity.Account;
 import shinhan.server_common.domain.account.repository.AccountHistoryRepository;
-import shinhan.server_common.domain.account.repository.AccountRepository;
 import shinhan.server_common.global.exception.CustomException;
 import shinhan.server_common.global.exception.ErrorCode;
 import shinhan.server_common.global.utils.account.AccountUtils;
-import shinhan.server_common.global.utils.user.UserUtils;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -20,28 +16,19 @@ import java.util.List;
 
 @Service
 @RequiredArgsConstructor
-@Slf4j
-@Transactional
 public class AccountService {
 
-    private final AccountRepository accountRepository;
     private final AccountHistoryRepository accountHistoryRepository;
     private final AccountUtils accountUtils;
-    private final UserUtils userUtils;
+    private final AccountTransferService transfers;
+    private final AccountAccess access;
+    private final AccountPosting posting;
 
     //계좌 생성하기
     public void createAccount(Long serialNumber, String phoneNumber, Integer status){
 
         String accountNum = makeAccountNumber(phoneNumber, status);
-        System.out.println(accountNum);
-        Account newAccount = Account.builder()
-                .accountNum(accountNum)
-                .userSerialNumber(serialNumber)
-                .balance(0)
-                .status(status)
-                .build();
-
-        accountRepository.save(newAccount);
+        posting.open(new AccountPosting.NewAccount(accountNum, serialNumber, status));
     }
 
     //계좌 개별 조회
@@ -64,8 +51,8 @@ public class AccountService {
                 .map(history -> {
                             Account senderAccount = accountUtils.getAccountByAccountNum(history.getSenderAccountNum());
                             Account recieverAccount = accountUtils.getAccountByAccountNum(history.getReceiverAccountNum());
-                            String senderName = userUtils.getNameBySerialNumber(senderAccount.getUserSerialNumber());
-                            String recieverName = userUtils.getNameBySerialNumber(recieverAccount.getUserSerialNumber());
+                            String senderName = access.historyName(senderAccount.getUserSerialNumber());
+                            String recieverName = access.historyName(recieverAccount.getUserSerialNumber());
 
                             return AccountHistoryFindAllResponse.of(history, senderName, recieverName);
                         }
@@ -75,18 +62,29 @@ public class AccountService {
 
     // 이체하기
     public AccountTransmitOneResponse transferMoney(Long loginUserSerialNumber, AccountTransmitOneRequest request) {
-
-        Account senderAccount = accountUtils.getAccountByUserSerialNumberAndStatus(loginUserSerialNumber, request.getSendStatus());
-        Account recieverAccount = accountUtils.getAccountByAccountNum(request.getReceiverAccountNum());
-        String recieverName = userUtils.getNameBySerialNumber(recieverAccount.getUserSerialNumber());
-
-        accountUtils.transferMoneyByAccount(senderAccount, recieverAccount, request.getAmount(), 1);
-
-        return AccountTransmitOneResponse.of(senderAccount, request, recieverName);
+        return transfers.legacyTransfer(loginUserSerialNumber, request);
     }
 
-    //부모가 아이 계좌 조회
+    public AccountTransmitOneResponse transferMoney(
+            Long loginUserSerialNumber, AccountTransmitOneRequest request, String key) {
+        if (key == null) {
+            return transferMoney(loginUserSerialNumber, request);
+        }
+        var result = transfers.transfer(loginUserSerialNumber, request.getSendStatus(),
+                request.getReceiverAccountNum(), request.getAmount(), key);
+        return new AccountTransmitOneResponse(result.receiverName(), result.amountWon(), result.senderBalanceWon());
+    }
 
+    public ChildAccountFindOneResponse findChildAccountForParent(long actor, long child) {
+        access.requireLinkedParent(actor, child);
+        return findChildAccount(child, 2);
+    }
+
+    public List<AccountHistoryFindAllResponse> findChildHistoryForParent(
+            long actor, long child, Integer year, Integer month, Integer status) {
+        access.requireLinkedParent(actor, child);
+        return findAccountHistory(child, year, month, status);
+    }
 
     //계좌 번호 형식 맞춰서 만들기
     private static String makeAccountNumber(String phoneNumber, Integer status) {

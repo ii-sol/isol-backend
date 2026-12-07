@@ -3,14 +3,10 @@ package shinhan.server_common.notification.service;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import shinhan.server_common.global.exception.CustomException;
-import shinhan.server_common.global.exception.ErrorCode;
 import shinhan.server_common.notification.dto.NotificationFindAllResponse;
 import shinhan.server_common.notification.entity.Notification;
 import shinhan.server_common.notification.mongo.NotificationRepository;
-import shinhan.server_common.notification.utils.MessageHandler;
 
 import java.io.IOException;
 
@@ -24,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-@Transactional
 public class SSEUtils {
 
     private final Map<Long, SseEmitter> sseEmitters = new ConcurrentHashMap<>();
@@ -33,26 +28,11 @@ public class SSEUtils {
     //SSE에 등록
     public SseEmitter subscribe(Long serialNumber) {
         SseEmitter emitter = new SseEmitter(7200000L);// 2시간 타임아웃
-        sseEmitters.put(serialNumber, emitter);
-        System.out.println("emitter"+emitter);
-//
-//        //이부분은 원래 없음
-//        String newMesssage= MessageHandler.getMessage(0,"알파코");
-//        sendNotification(serialNumber, "alfo", 1, newMesssage);
-//        //여기까지 원래 없음
-
-        emitter.onCompletion(()->
-                { System.out.println("complete");
-                sseEmitters.remove(serialNumber);}
-        );
-        emitter.onTimeout(()->{
-            sseEmitters.remove(serialNumber);
-            log.info("SSE 타임아웃" + serialNumber);
-        });
-        emitter.onError((e)->{
-            sseEmitters.remove(serialNumber);
-           log.info("SSE 에러 발생"+serialNumber);
-        });
+        emitter.onCompletion(() -> sseEmitters.remove(serialNumber, emitter));
+        emitter.onTimeout(() -> sseEmitters.remove(serialNumber, emitter));
+        emitter.onError(error -> sseEmitters.remove(serialNumber, emitter));
+        SseEmitter previous = sseEmitters.put(serialNumber, emitter);
+        if (previous != null) previous.complete();
 
         return emitter;
     }
@@ -61,17 +41,12 @@ public class SSEUtils {
     public void sendNotification(Long receiverSerialNumber, String senderName, Integer functionCode, String message){
         SseEmitter emitter = sseEmitters.get(receiverSerialNumber);
         Notification savedNotification = saveNotification(receiverSerialNumber, senderName, functionCode, message);
-        //emitter가 null인 경우
-        try{
+        if (emitter == null) return;
+        try {
             emitter.send(SseEmitter.event().name("notification").data(savedNotification));
-        } catch (IOException e) {
-
-            //몽고 디비에서 저장된거 삭제하기
-            notificationRepository.deleteByNotificationSerialNumber(savedNotification.getNotificationSerialNumber());
-            //emitter를 삭제해야하나? => 재시도 로직을 넣어야 하나? => 재시도 횟수
-            sseEmitters.remove(receiverSerialNumber);
-
-            throw new CustomException(ErrorCode.FAILED_NOTIFICATION);
+        } catch (IOException | IllegalStateException disconnected) {
+            sseEmitters.remove(receiverSerialNumber, emitter);
+            log.debug("SSE delivery deferred to notification history");
         }
 
     }
@@ -105,8 +80,8 @@ public class SSEUtils {
     }
 
     //알람 개별 삭제
-    public void deleteNotification(String notificationSerailNumber) {
-        notificationRepository.deleteByNotificationSerialNumber(notificationSerailNumber);
+    public void deleteNotification(String notificationSerialNumber, long receiverSerialNumber) {
+        notificationRepository.deleteByNotificationSerialNumberAndReceiverSerialNumber(notificationSerialNumber, receiverSerialNumber);
     }
 
     //알람 전체 삭제

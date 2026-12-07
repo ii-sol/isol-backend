@@ -21,6 +21,9 @@ allprojects {
 	apply plugin: 'java'
 	apply plugin: 'org.springframework.boot'
 	apply plugin: 'io.spring.dependency-management'
+	tasks.withType(Test).configureEach {
+		useJUnitPlatform()
+	}
 	repositories {
 		mavenCentral()
 	}
@@ -51,9 +54,13 @@ allprojects {
 	}
 }
 
-project(':server-common') { // 컴파일 시 multi-module-database 로딩
+tasks.named('bootJar') {
+	enabled = false
+}
 
-	dependencies {
+project(':server-common') {
+	tasks.named('bootJar') {
+		enabled = false
 	}
 }
 
@@ -64,6 +71,18 @@ project(':server-child') { // 컴파일 시 multi-module-database 로딩
 }
 
 project(':server-parent') { // 컴파일 시 server-parent 로딩
+	dependencies {
+		implementation project(':server-common')
+	}
+}
+
+project(':server-market') {
+	dependencies {
+		implementation project(':server-common')
+	}
+}
+
+project(':server-ledger') {
 	dependencies {
 		implementation project(':server-common')
 	}

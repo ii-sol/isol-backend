@@ -33,7 +33,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @Transactional
 @ExtendWith(SpringExtension.class)
-@SpringBootTest(classes = {ServerChildApplication.class, ServerCommonApplication.class})
+@SpringBootTest(classes = {ServerChildApplication.class, ServerCommonApplication.class},
+        properties = "ISOL_MONTHLY_ALLOWANCE_CUTOVER=2000-01-01T00:00:00")
 class AllowanceServiceTest {
 
     @Autowired EntityManager em;
@@ -49,6 +50,7 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         TemporalAllowanceSaveOneRequest request = TemporalAllowanceSaveOneRequest.builder()
                 .amount(500)
                 .content("일시용돈 신청 메소드 테스트")
@@ -69,7 +71,7 @@ class AllowanceServiceTest {
         //when
         List<TemporalAllowance> findFirstTemporalAllowance = temporalAllowanceRepository.findByChildSerialNumberAndStatus(1111L, 1);
         assertThat(findFirstTemporalAllowance.get(0).getContent()).isEqualTo("테스트를 위해 일시용돈 만들어 둔 것");
-        allowanceService.cancleTemporalAllowance(temporalAllowance.getId());
+        allowanceService.cancelTemporalAllowance(child.getSerialNum(), temporalAllowance.getId());
         //then
         List<TemporalAllowance> findSecondTemporalAllowance = temporalAllowanceRepository.findByChildSerialNumberAndStatus(1111L, 1);
         assertThat(findSecondTemporalAllowance.isEmpty()).isEqualTo(true);

@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 import java.sql.Date;
 import java.util.Collections;
@@ -18,11 +21,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.mission.dto.MissionAnswerSaveRequest;
 import shinhan.server_common.domain.mission.dto.MissionFindOneResponse;
 import shinhan.server_common.domain.mission.dto.MissionSaveRequest;
 import shinhan.server_common.domain.mission.entity.Mission;
 import shinhan.server_common.domain.mission.repository.MissionRepository;
+import shinhan.server_common.domain.user.service.FamilyAccess;
 import shinhan.server_common.domain.user.entity.Child;
 import shinhan.server_common.global.utils.user.UserUtils;
 import shinhan.server_parent.domain.mission.service.MissionService;
@@ -35,6 +41,9 @@ class MissionServiceTest {
 
     @Mock
     private UserUtils userUtils;
+
+    @Mock
+    private FamilyAccess access;
 
     @InjectMocks
     private MissionService missionService;
@@ -66,6 +75,13 @@ class MissionServiceTest {
         lenient().when(missionRepository.findById(4)).thenReturn(Optional.of(mission4));
         lenient().when(missionRepository.findById(5)).thenReturn(Optional.of(mission5));
         lenient().when(missionRepository.findById(6)).thenReturn(Optional.of(mission6));
+
+        lenient().when(missionRepository.findLockedById(1)).thenReturn(Optional.of(mission1));
+        lenient().when(missionRepository.findLockedById(2)).thenReturn(Optional.of(mission2));
+        lenient().when(missionRepository.findLockedById(3)).thenReturn(Optional.of(mission3));
+        lenient().when(missionRepository.findLockedById(4)).thenReturn(Optional.of(mission4));
+        lenient().when(missionRepository.findLockedById(5)).thenReturn(Optional.of(mission5));
+        lenient().when(missionRepository.findLockedById(6)).thenReturn(Optional.of(mission6));
     }
 
     @Test
@@ -75,7 +91,7 @@ class MissionServiceTest {
 
     @Test
     void getMission_WhenMissionExists_ShouldReturnMissionFindOneResponse() {
-        MissionFindOneResponse result = missionService.getMission(1);
+        MissionFindOneResponse result = missionService.getMission(parentsSn, 1);
 
         assertThat(result.getId()).isEqualTo(mission1.getId());
     }
@@ -84,7 +100,7 @@ class MissionServiceTest {
     void getMission_WhenMissionDoesNotExists_ShouldThrowNoSuchElementException() {
         when(missionRepository.findById(100)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> missionService.getMission(100))
+        assertThatThrownBy(() -> missionService.getMission(parentsSn, 100))
             .isInstanceOf(NoSuchElementException.class)
             .hasMessage("미션이 존재하지 않습니다.");
     }
@@ -180,7 +196,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(any(Mission.class))).thenReturn(mission2);
 
-        MissionFindOneResponse result = missionService.createMission(missionSaveRequest);
+        MissionFindOneResponse result = missionService.createMission(parentsSn, missionSaveRequest);
 
         assertThat(result.getId()).isEqualTo(mission2.getId());
         assertThat(result.getStatus()).isEqualTo(mission2.getStatus());
@@ -198,7 +214,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission1)).thenReturn(mission1);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(parentsSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(3);
     }
@@ -215,7 +231,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission6)).thenReturn(mission6);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(parentsSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(4);
     }
@@ -232,7 +248,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission1)).thenReturn(mission1);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(parentsSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(5);
     }
@@ -249,7 +265,7 @@ class MissionServiceTest {
 
         when(missionRepository.save(mission6)).thenReturn(mission6);
 
-        MissionFindOneResponse result = missionService.updateMission(missionAnswerSaveRequest);
+        MissionFindOneResponse result = missionService.updateMission(parentsSn, missionAnswerSaveRequest);
 
         assertThat(result.getStatus()).isEqualTo(3);
     }
@@ -263,7 +279,7 @@ class MissionServiceTest {
             .answer(true)
             .build();
 
-        assertThatThrownBy(() -> missionService.updateMission(missionAnswerSaveRequest))
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn, missionAnswerSaveRequest))
             .isInstanceOf(NoSuchElementException.class)
             .hasMessage("미션이 존재하지 않습니다.");
     }
@@ -277,8 +293,51 @@ class MissionServiceTest {
             .answer(true)
             .build();
 
-        assertThatThrownBy(() -> missionService.updateMission(missionAnswerSaveRequest))
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn, missionAnswerSaveRequest))
             .isInstanceOf(BadRequestException.class)
             .hasMessage("잘못된 사용자 요청입니다.");
+    }
+
+    @Test
+    void deniesAnOwnedRecordIdClaimedByAnotherParentOrWithTheWrongChild() {
+        MissionAnswerSaveRequest foreignParent = MissionAnswerSaveRequest.builder()
+            .id(6).childSn(childSn).parentsSn(parentsSn + 2).answer(true).build();
+        MissionAnswerSaveRequest foreignChild = MissionAnswerSaveRequest.builder()
+            .id(6).childSn(childSn + 2).parentsSn(parentsSn).answer(true).build();
+
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn + 2, foreignParent))
+            .isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn, foreignChild))
+            .isInstanceOf(NoSuchElementException.class);
+        assertThatThrownBy(() -> missionService.getMission(parentsSn + 2, 6))
+            .isInstanceOf(NoSuchElementException.class);
+        assertThat(mission6.getStatus()).isEqualTo(6);
+        verifyNoInteractions(access, userUtils);
+    }
+
+    @Test
+    void rejectsLinkedParentWritesOnceTheRelationshipIsRemoved() {
+        doThrow(new ResponseStatusException(HttpStatus.FORBIDDEN)).when(access).requireLinkedParent(parentsSn, childSn);
+        MissionAnswerSaveRequest review = MissionAnswerSaveRequest.builder()
+            .id(6).childSn(childSn).parentsSn(parentsSn).answer(true).build();
+
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn, review))
+            .isInstanceOfSatisfying(ResponseStatusException.class,
+                error -> assertThat(error.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> missionService.getMission(parentsSn, 6)).isInstanceOf(ResponseStatusException.class);
+        assertThat(mission6.getStatus()).isEqualTo(6);
+        verifyNoInteractions(userUtils);
+    }
+
+    @Test
+    void aCompletedReviewCannotAwardScoreTwice() throws Exception {
+        MissionAnswerSaveRequest review = MissionAnswerSaveRequest.builder()
+            .id(6).childSn(childSn).parentsSn(parentsSn).answer(true).build();
+        when(missionRepository.save(mission6)).thenReturn(mission6);
+
+        assertThat(missionService.updateMission(parentsSn, review).getStatus()).isEqualTo(4);
+        assertThatThrownBy(() -> missionService.updateMission(parentsSn, review))
+            .isInstanceOf(BadRequestException.class);
+        verify(userUtils).updateScore(childSn, 1);
     }
 }

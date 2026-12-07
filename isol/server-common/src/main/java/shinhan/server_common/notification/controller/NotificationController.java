@@ -39,8 +39,8 @@ public class NotificationController {
 
     //개별 알림 삭제하기 notificationSerialNumber
     @DeleteMapping("/{nsn}")
-    public ApiUtils.ApiResult deleteNotification(@PathVariable("nsn") String nsn) {
-        sseUtils.deleteNotification(nsn);
+    public ApiUtils.ApiResult deleteNotification(@PathVariable("nsn") String nsn) throws AuthException {
+        sseUtils.deleteNotification(nsn, jwtService.getUserInfo().getSn());
         return success(null);
     }
 

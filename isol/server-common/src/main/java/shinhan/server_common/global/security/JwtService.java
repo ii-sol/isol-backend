@@ -117,6 +117,9 @@ public class JwtService {
 
     public Authentication getAuthentication(String token) throws AuthException, ExpiredJwtException {
         UserInfoResponse userInfo = getUserInfo(token);
+        if (userInfo.getName() == null) {
+            throw new AuthException("Access token required");
+        }
         SimpleGrantedAuthority authority = new SimpleGrantedAuthority("ROLE_USER");
 
         return new UsernamePasswordAuthenticationToken(userInfo.getSn(), null, Collections.singletonList(authority));

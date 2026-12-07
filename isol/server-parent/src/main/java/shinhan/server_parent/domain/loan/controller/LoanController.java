@@ -27,7 +27,7 @@ public class LoanController {
     @GetMapping("/loan/{childSn}")
     public ApiUtils.ApiResult<List<LoanDto>> getChildLoan(@PathVariable long childSn) throws AuthException {
 
-        List<LoanDto> loans = loanService.getLoanByChildId(childSn);
+        List<LoanDto> loans = loanService.getLoanByChildId(jwtService.getUserInfo().getSn(), childSn);
 
         for (LoanDto loan : loans) {
             loan.setChildName(userUtils.getNameBySerialNumber(childSn));
@@ -37,20 +37,20 @@ public class LoanController {
     }
 
     @PostMapping("/loan/accept")
-    public ApiUtils.ApiResult<String> acceptChildLoan(@RequestParam int loanId) {
-        loanService.acceptLoan(loanId);
+    public ApiUtils.ApiResult<String> acceptChildLoan(@RequestParam int loanId) throws AuthException {
+        loanService.decideLoan(jwtService.getUserInfo().getSn(), loanId, true);
         return ApiUtils.success("Loan accepted successfully");
     }
 
     @PostMapping("/loan/refuse")
-    public ApiUtils.ApiResult<String> refuseChildLoan(@RequestParam int loanId) {
-        loanService.refuseLoan(loanId);
+    public ApiUtils.ApiResult<String> refuseChildLoan(@RequestParam int loanId) throws AuthException {
+        loanService.decideLoan(jwtService.getUserInfo().getSn(), loanId, false);
         return ApiUtils.success("Loan refused successfully");
     }
 
     @GetMapping("/loan/detail/{loanId}")
-    public ApiUtils.ApiResult<LoanDto> getChildLoan(@PathVariable int loanId) {
-        LoanDto loanDto = loanService.findOne(loanId);
+    public ApiUtils.ApiResult<LoanDto> getChildLoan(@PathVariable int loanId) throws AuthException {
+        LoanDto loanDto = loanService.findOne(jwtService.getUserInfo().getSn(), loanId);
         return ApiUtils.success(loanDto);
     }
 }

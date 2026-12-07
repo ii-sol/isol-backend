@@ -20,6 +20,7 @@ import shinhan.server_common.domain.allowance.entity.MonthlyAllowance;
 import shinhan.server_common.domain.allowance.entity.TemporalAllowance;
 import shinhan.server_common.domain.allowance.repository.MonthlyAllowanceRepository;
 import shinhan.server_common.domain.allowance.repository.TemporalAllowanceRepository;
+import shinhan.server_common.domain.allowance.service.TemporalAllowanceWorkflow;
 import shinhan.server_common.domain.user.entity.Child;
 import shinhan.server_common.domain.user.entity.Family;
 import shinhan.server_common.domain.user.entity.Parents;
@@ -37,11 +38,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @Transactional
 @ExtendWith(SpringExtension.class)
-@SpringBootTest(classes = {ServerParentApplication.class, ServerCommonApplication.class})
+@SpringBootTest(classes = {ServerParentApplication.class, ServerCommonApplication.class},
+    properties = "ISOL_MONTHLY_ALLOWANCE_CUTOVER=2000-01-01T00:00:00")
 class AllowanceServiceTest {
 
     @Autowired EntityManager em;
     @Autowired AllowanceService allowanceService;
+    @Autowired TemporalAllowanceWorkflow temporalAllowanceWorkflow;
     @Autowired TemporalAllowanceRepository temporalAllowanceRepository;
     @Autowired MonthlyAllowanceRepository monthlyAllowanceRepository;
     @Autowired ChildRepository childRepository;
@@ -55,6 +58,7 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         TemporalAllowance temporalAllowance = createTemporalAllowance(child.getSerialNum(), parents.getSerialNum(),1);
         MonthlyAllowance monthlyAllowance = createMonthlyAllowance(child.getSerialNum(), parents.getSerialNum());
         //when
@@ -71,9 +75,10 @@ class AllowanceServiceTest {
         Account childAccount = createNewAccount(1111L, "1234", 1);
         Parents parents = createParents(2222L);
         Account parentsAccount = createNewAccount(2222L, "5678", 3);
+        createFamily(parents, child);
         TemporalAllowance temporalAllowance = createTemporalAllowance(child.getSerialNum(), parents.getSerialNum(),1);
         //when
-        allowanceService.handleAllowanceAcception(temporalAllowance.getId(), true);
+        temporalAllowanceWorkflow.decide(parents.getSerialNum(), temporalAllowance.getId(), true);
         Account findChildAccount = accountRepository.findByUserSerialNumberAndStatus(1111L, 1).get();
         Account findParentsAccount = accountRepository.findByUserSerialNumberAndStatus(2222L, 3).get();
         TemporalAllowance findTemporalAllowance = temporalAllowanceRepository.findById(temporalAllowance.getId()).get();
@@ -93,6 +98,7 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         TemporalAllowance firstTemporalAllowance = createTemporalAllowance(child.getSerialNum(), parents.getSerialNum(),1);
         TemporalAllowance secondTemporalAllowance = createTemporalAllowance(child.getSerialNum(), parents.getSerialNum(),1);
         //when
@@ -106,6 +112,7 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         MonthlyAllowance monthlyAllowance = createMonthlyAllowance(child.getSerialNum(), parents.getSerialNum());
         //when
         List<MonthlyAllowanceFindAllResponse> responses = allowanceService.findMonthlyAllowances(parents.getSerialNum(), child.getSerialNum());
@@ -118,13 +125,14 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         MonthlyAllowanceScheduleSaveOneRequest request = MonthlyAllowanceScheduleSaveOneRequest.builder()
                 .childSerialNumber(child.getSerialNum())
                 .amount(300)
                 .period(3)
                 .build();
         //when
-        allowanceService.createMonthlyAllowance(parents.getSerialNum(), LocalDateTime.now() ,request);
+        allowanceService.createMonthlyAllowance(parents.getSerialNum(), request);
         List<MonthlyAllowance> findMonthlyAllowance = monthlyAllowanceRepository.findByUserSerialNumberAndCreateDate(parents.getSerialNum(), LocalDateTime.now().getYear(), LocalDateTime.now().getMonthValue(), child.getSerialNum());
         //then
         assertThat(findMonthlyAllowance.get(0).getPrice()).isEqualTo(300);
@@ -135,11 +143,12 @@ class AllowanceServiceTest {
         //given
         Child child = createChild(1111L);
         Parents parents = createParents(2222L);
+        createFamily(parents, child);
         MonthlyAllowance monthlyAllowance = createMonthlyAllowance(child.getSerialNum(), parents.getSerialNum());
         //when
-        allowanceService.deleteMonthlyAllowance(monthlyAllowance.getId());
+        allowanceService.deleteMonthlyAllowance(parents.getSerialNum(), child.getSerialNum(), monthlyAllowance.getId());
         //then
-        assertThat(monthlyAllowanceRepository.findById(monthlyAllowance.getId()).isPresent()).isEqualTo(false);
+        assertThat(monthlyAllowanceRepository.findById(monthlyAllowance.getId()).orElseThrow().getStatus()).isEqualTo(5);
     }
 
     @AfterEach

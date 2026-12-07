@@ -36,8 +36,8 @@ public class AllowanceController {
 
     //아이 - 용돈 조르기 취소
     @PostMapping("temporal/cancle/{tempId}")
-    public ApiUtils.ApiResult cancleTemporalAllowance(@PathVariable("tempId") Integer temporalAllowanceId) {
-        allowanceService.cancleTemporalAllowance(temporalAllowanceId);
+    public ApiUtils.ApiResult cancleTemporalAllowance(@PathVariable("tempId") Integer temporalAllowanceId) throws AuthException {
+        allowanceService.cancelTemporalAllowance(jwtService.getUserInfo().getSn(), temporalAllowanceId);
         return success(null);
     }
 
