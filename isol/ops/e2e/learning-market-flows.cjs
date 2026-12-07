@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { randomInt, randomUUID } = require("node:crypto");
 const { mkdirSync } = require("node:fs");
 const { join } = require("node:path");
-const { chromium } = require("playwright");
+const { chromium, webkit } = require("playwright");
 
 const origin = new URL(process.env.ISOL_E2E_BASE_URL ?? "http://127.0.0.1:41810");
 const artifacts = process.env.ISOL_E2E_ARTIFACTS;
@@ -13,6 +13,9 @@ const accountInfo = "940652";
 const localDate = new Intl.DateTimeFormat("sv-SE", {
   timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit",
 }).format(new Date());
+const [localYear, localMonth] = localDate.split("-").map(Number);
+const nextMonthDate = new Date(Date.UTC(localYear, localMonth, 12)).toISOString().slice(0, 10);
+const dateLabel = new Intl.DateTimeFormat("ko-KR", { timeZone: "UTC", year: "numeric", month: "long", day: "numeric" });
 const spendPath = "/v2/activity/calendar";
 const goalPath = "/v2/education/goals";
 const investPath = "/v2/simulation";
@@ -37,8 +40,9 @@ async function request(token, role, endpoint, options = {}) {
   const wire = await response.text();
   const context = role + " " + method + " " + endpoint;
   const envelope = wire ? JSON.parse(wire) : null;
-  assert.equal(response.status, status, context + ": " + (envelope?.error?.message ?? wire ?? "unexpected status"));
-  if (status < 400 || envelope) assert.equal(envelope?.success, status < 400, context);
+  const expected = Array.isArray(status) ? status : [status];
+  assert.ok(expected.includes(response.status), context + ": " + (envelope?.error?.message ?? wire ?? "unexpected status"));
+  if (response.ok || envelope) assert.equal(envelope?.success, response.ok, context);
   return { data: envelope?.response, token: response.headers.get("authorization") };
 }
 
@@ -46,7 +50,7 @@ async function enroll(role, name) {
   let phoneNum;
   for (let attempt = 0; attempt < 30; attempt++) {
     const candidate = "010-0000-" + randomInt(7000, 7200);
-    if ((await request(null, role, "/auth/useful-phone", { method: "POST", payload: { phoneNum: candidate } })).data) {
+    if ((await request(null, role, "/auth/useful-phone", { method: "POST", status: [200, 409], payload: { phoneNum: candidate } })).data) {
       phoneNum = candidate;
       break;
     }
@@ -89,12 +93,27 @@ async function goals(childPage, parentPage, child, guardian) {
   assert.equal(await label(childPage, "목표 금액 (원)").inputValue(), "60,000");
   await label(childPage, "이미 모은 돈 (원)").fill("12000");
   await label(childPage, "매주 모을 돈 (원)").fill("6000");
+  const goalDate = childPage.getByRole("button", { name: /원하는 목표일/ });
+  const goalCalendar = childPage.getByRole("dialog", { name: "목표일 선택" });
+  await goalDate.click();
+  await button(goalCalendar, "다음 달").click();
+  await goalCalendar.locator(".react-datepicker__day--012:not(.react-datepicker__day--outside-month)").click();
+  await evidence(childPage, "child-goal-date-calendar");
+  await childPage.keyboard.press("Escape");
+  await goalCalendar.waitFor({ state: "hidden" });
+  assert.match(await goalDate.textContent(), /목표일 정하기/);
+  await goalDate.press("Enter");
+  await label(goalCalendar, "날짜 직접 입력").fill(nextMonthDate.replaceAll("-", ""));
+  await button(goalCalendar, "확인").click();
+  await goalCalendar.waitFor({ state: "hidden" });
+  assert.ok((await goalDate.textContent()).includes(dateLabel.format(new Date(nextMonthDate))));
   await button(childPage, "목표 검토").click();
   assert.equal((await request(child.token, "child", goalPath)).data.length, 0);
   await button(childPage, "저축 목표 저장").click();
   await heading(childPage, "검증용 저축 목표").waitFor();
   const [goal] = (await request(child.token, "child", goalPath)).data;
   assert.equal(goal.targetWon, 60000);
+  assert.equal(goal.targetDate, nextMonthDate);
   assert.equal(goal.shared, false);
   const sharedUrl = goalPath + "?childId=" + child.id;
   assert.deepEqual((await request(guardian.token, "parent", sharedUrl)).data, []);
@@ -133,24 +152,65 @@ async function goals(childPage, parentPage, child, guardian) {
 
 async function calendar(childPage, parentPage, child, guardian) {
   await go(childPage, "child", "/activity/calendar");
-  await button(childPage, "지출 기록").click();
+  const openNew = button(childPage, "지출 기록");
+  const openFromDay = button(childPage, "지출 추가");
+  await openNew.click();
+  await openNew.waitFor({ state: "hidden" });
+  await openFromDay.waitFor({ state: "hidden" });
+  await button(childPage, "닫기").click();
+  await openNew.waitFor();
+  await openFromDay.click();
+  await openNew.waitFor({ state: "hidden" });
+  await childPage.getByRole("button", { name: /지출 날짜/ }).click();
+  const spendCalendar = childPage.getByRole("dialog", { name: "지출 날짜 선택" });
+  await label(spendCalendar, "날짜 직접 입력").fill(nextMonthDate.replaceAll("-", ""));
+  assert.equal(await button(spendCalendar, "확인").isDisabled(), true);
+  await evidence(childPage, "child-spending-date-calendar");
+  await button(spendCalendar, "달력 닫기").click();
   await label(childPage, "지출 금액 (원)").fill("12345");
   assert.equal(await label(childPage, "지출 금액 (원)").inputValue(), "12,345");
   await label(childPage, "메모 (선택)").fill("검증용 생활 지출");
-  const created = childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(spendPath + "/records"));
-  await button(childPage, "지출 저장").click();
+  const createPath = spendPath + "/records";
+  let releasePost;
+  let submissions = 0;
+  const waitBeforeSending = new Promise((resolve) => { releasePost = resolve; });
+  await childPage.route(`**${createPath}`, async (route) => {
+    if (route.request().method() === "POST") {
+      submissions += 1;
+      await waitBeforeSending;
+    }
+    await route.continue();
+  });
+  const created = childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(createPath));
+  try {
+    await button(childPage, "지출 저장").click();
+    const saving = button(childPage, "저장 확인 중");
+    await saving.waitFor();
+    assert.equal(await saving.isDisabled(), true);
+    assert.equal(await openNew.count(), 0);
+    assert.equal(await openFromDay.count(), 0);
+    await label(childPage, "메모 (선택)").evaluate((field) => field.form.requestSubmit());
+  } finally {
+    releasePost();
+  }
   const createdResult = await created;
   assert.equal(createdResult.status(), 201, await createdResult.text());
+  await childPage.unroute(`**${createPath}`);
+  assert.equal(submissions, 1);
   await label(childPage, "메모 (선택)").waitFor({ state: "hidden" });
+  await openNew.waitFor();
   await getText(childPage, "검증용 생활 지출");
   const itemsQuery = spendPath + "/items?date=" + localDate;
-  const first = (await request(child.token, "child", itemsQuery)).data.items.find((item) => item.title === "검증용 생활 지출");
+  const matches = (await request(child.token, "child", itemsQuery)).data.items.filter((item) => item.title === "검증용 생활 지출");
+  assert.equal(matches.length, 1);
+  const [first] = matches;
   assert.equal(Number(first.amount), 12345);
   await go(parentPage, "parent", "/activity/calendar");
   await heading(parentPage, child.name + "의 돈 캘린더").waitFor();
   const parentItems = (await request(guardian.token, "parent", itemsQuery + "&childId=" + child.id)).data.items;
   assert.ok(parentItems.every((item) => item.id !== first.id), "Parent must not read private spending.");
   await button(childPage, "검증용 생활 지출 수정").click();
+  await openNew.waitFor({ state: "hidden" });
   await label(childPage, "지출 금액 (원)").fill("23456");
   await label(childPage, "메모 (선택)").fill("수정한 생활 지출");
   const changed = childPage.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/records/" + first.id));
@@ -168,7 +228,7 @@ async function calendar(childPage, parentPage, child, guardian) {
   await button(childPage, "기록 삭제 확정").click();
   await childPage.getByText("수정한 생활 지출", { exact: true }).waitFor({ state: "hidden" });
   assert.ok(!(await request(child.token, "child", itemsQuery)).data.items.some((item) => item.id === first.id));
-  console.log("PASS calendar record create, edit, delete, reload persistence and guardian privacy");
+  console.log("PASS spending date limits, single submission, create/edit/delete, reload persistence and guardian privacy");
 }
 
 async function marketChart(page, role, instrument) {
@@ -231,9 +291,11 @@ async function market(childPage, parentPage, child, guardian) {
 
   for (const [instrument, confirm] of [[symbols[0], true], [symbols[1], false], [symbols[1], true]]) {
     await go(childPage, "child", "/invest?view=market&instrument=" + encodeURIComponent(instrument.id));
-    const expectedPreview = childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(investPath + "/order-previews"));
-    await button(childPage, "모의 주문 검토").click();
-    const preview = await expectedPreview;
+    await heading(childPage, instrument.name).waitFor();
+    const [preview] = await Promise.all([
+      childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(investPath + "/order-previews")),
+      button(childPage, "모의 주문 검토").click(),
+    ]);
     assert.equal(preview.status(), 200, await preview.text());
     await label(childPage, "승인을 요청할 보호자").selectOption(String(guardian.id));
     const result = childPage.waitForResponse((response) => response.request().method() === "POST" && response.url().endsWith(investPath + "/orders"));
@@ -241,7 +303,10 @@ async function market(childPage, parentPage, child, guardian) {
     const { response: order } = await (await result).json();
     assert.equal(order.status, "AWAITING_APPROVAL");
     assert.equal(order.instrumentId, instrument.id);
-    await go(parentPage, "parent", "/invest?view=account");
+    await go(parentPage, "parent", "/notification");
+    const approvalNotice = parentPage.getByRole("region", { name: /처리할 요청/ }).getByRole("link", { name: /모의투자 매수 승인을 요청했어요/ });
+    await approvalNotice.click();
+    await parentPage.waitForURL((url) => url.pathname === "/parent/invest" && url.searchParams.get("orderId") === order.id);
     const childPicker = parentPage.getByRole("region", { name: "조회 자녀" });
     await childPicker.getByText(child.name, { exact: true }).waitFor();
     const childOption = childPicker.getByRole("button", { name: child.name, exact: true });
@@ -308,7 +373,8 @@ async function practice(browser) {
 }
 
 async function main() {
-  const browser = await chromium.launch();
+  const engine = process.env.ISOL_E2E_BROWSER === "webkit" ? webkit : chromium;
+  const browser = await engine.launch();
   try {
     await practice(browser);
     const [child, guardian] = await Promise.all([enroll("child", "교육자녀"), enroll("parent", "교육보호자")]);
@@ -316,7 +382,9 @@ async function main() {
       method: "POST", payload: { phoneNum: guardian.phoneNum, parentsAlias: "검증보호자" },
     });
     child.token = linked.token ?? child.token;
-    const [childUser, parentUser] = await Promise.all([openUser(browser, "child", child, 320), openUser(browser, "parent", guardian, 1440)]);
+    const childWidth = Number(process.env.ISOL_E2E_CHILD_WIDTH || 320);
+    const parentWidth = Number(process.env.ISOL_E2E_PARENT_WIDTH || 1440);
+    const [childUser, parentUser] = await Promise.all([openUser(browser, "child", child, childWidth), openUser(browser, "parent", guardian, parentWidth)]);
     await button(parentUser.page, child.name).first().click();
     await goals(childUser.page, parentUser.page, child, guardian);
     await calendar(childUser.page, parentUser.page, child, guardian);

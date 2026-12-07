@@ -64,6 +64,13 @@ async function chooseNoDeadline(page) {
   await buttons(page, '확인').click();
 }
 
+async function openMissionNotification(page, message, id, childId, section = '처리할 요청') {
+  const notice = page.getByRole('region', { name: section }).getByRole('link', { name: message });
+  await notice.waitFor({ timeout: 25_000 });
+  await notice.click();
+  await page.waitForURL((url) => url.pathname === `/parent/mission/request/receive/${id}` && url.searchParams.get('childId') === String(childId));
+}
+
 async function routeShell(page, role, width, engine) {
   const src = await page.locator('link[rel="icon"][type="image/png"]').getAttribute('href');
   assert.ok(src.startsWith('/' + role + '/'));
@@ -99,9 +106,15 @@ async function verify(engine, browserType, width) {
     await title(childPage, '미션 요청하기', 'child');
     await title(parentPage, '홈', 'parent');
     await childPage.getByLabel('미션 내용').fill('심부름 하기');
+    await buttons(childPage, '취소').click();
+    const draftCancel = childPage.getByRole('dialog', { name: '미션 작성을 취소할까요?' });
+    await buttons(draftCancel, '계속 작성').click();
+    assert.equal(await childPage.getByLabel('미션 내용').inputValue(), '심부름 하기');
     await chooseNoDeadline(childPage);
     await buttons(childPage, '다음').click();
     await title(childPage, '미션 보상 입력', 'child');
+    await buttons(childPage, '00').click();
+    assert.equal(await buttons(childPage, '다음').isDisabled(), true);
     for (const digit of ['5', '00', '00']) await buttons(childPage, digit).click();
     await childPage.getByText('50,000 원', { exact: true }).waitFor();
     await buttons(childPage, '다음').click();
@@ -122,6 +135,8 @@ async function verify(engine, browserType, width) {
     assert.equal(await guardianButton.getAttribute('aria-pressed'), 'true');
     await childPage.getByText('50,000원', { exact: true }).waitFor();
     await save(childPage, 'child', 'mission-recipient', width, engine);
+    await parentPage.goto(origin + '/parent/');
+    const homeRequests = parentPage.getByRole('region', { name: '확인할 요청' });
     const created = childPage.waitForResponse((r) => r.url().endsWith('/api/child/missions') && r.request().method() === 'POST');
     await buttons(childPage, '요청하기').click();
     const outgoing = (await (await created).json()).response;
@@ -132,11 +147,9 @@ async function verify(engine, browserType, width) {
     await childPage.getByText('엄마 님에게', { exact: true }).waitFor();
     await buttons(childPage, '완료').click();
 
-    await parentPage.goto(origin + '/parent/mission');
-    const pick = buttons(parentPage, child.name);
-    if (await pick.isVisible()) await pick.click();
-    else await pick.click({ timeout: 3000 }).catch(() => {});
-    await parentPage.getByRole('link', { name: '심부름 하기 상세' }).click();
+    await homeRequests.getByRole('link', { name: /님이 미션을 요청했어요/ }).waitFor({ timeout: 25_000 });
+    await save(parentPage, 'parent', 'home-actionable-mission', width, engine);
+    await openMissionNotification(parentPage, /님이 미션을 요청했어요/, outgoing.id, child.id, '확인할 요청');
     await title(parentPage, '미션 요청 상세', 'parent');
     const accepted = parentPage.waitForResponse((r) => r.url().endsWith('/api/parent/missions') && r.request().method() === 'PUT');
     await buttons(parentPage, '수락').click();
@@ -145,9 +158,26 @@ async function verify(engine, browserType, width) {
     await childPage.goto(origin + '/child/mission/' + outgoing.id);
     await childPage.getByRole('heading', { name: '심부름 하기' }).waitFor();
     await childPage.getByText('완료일 없음', { exact: true }).waitFor();
-    const completion = childPage.waitForResponse((r) => r.url().endsWith('/api/child/missions') && r.request().method() === 'PUT');
+    await parentPage.goto(origin + '/parent/notification');
     await buttons(childPage, '완료하기').click();
+    const completionReview = childPage.getByRole('region', { name: '미션을 완료했나요?' });
+    await save(childPage, 'child', 'mission-completion-review', width, engine);
+    await buttons(completionReview, '돌아가기').click();
+    await completionReview.waitFor({ state: 'hidden' });
+    await buttons(childPage, '완료하기').click();
+    const completion = childPage.waitForResponse((r) => r.url().endsWith('/api/child/missions') && r.request().method() === 'PUT');
+    await buttons(completionReview, '완료 요청 보내기').click();
     assert.equal((await (await completion).json()).response?.status, 6);
+    await openMissionNotification(parentPage, /님이 미션 완료 확인을 요청했어요/, outgoing.id, child.id);
+    await parentPage.getByRole('heading', { name: '미션 완료 확인' }).waitFor();
+    await buttons(parentPage, '완료 확인').click();
+    const [reviewed] = await Promise.all([
+      parentPage.waitForResponse((r) => r.url().endsWith('/api/parent/missions') && r.request().method() === 'PUT'),
+      buttons(parentPage.getByRole('group', { name: '미션 처리 확인' }), '확인').click(),
+    ]);
+    const completedMission = (await reviewed.json()).response;
+    assert.equal(completedMission?.status, 4);
+    assert.ok(completedMission.completeDate);
 
     // Reverse the roles, then confirm a rejected request remains in both histories.
     await parentPage.goto(origin + '/parent/mission/create');
@@ -161,6 +191,10 @@ async function verify(engine, browserType, width) {
     const incoming = (await (await sent).json()).response;
     assert.equal(incoming?.status, 2);
     assert.equal(incoming.price, 20000);
+    await parentPage.goto(origin + '/parent/mission');
+    const sentMissions = parentPage.getByRole('region', { name: '보낸 미션' });
+    await sentMissions.getByRole('link', { name: '책 정리하기 상세' }).click();
+    await parentPage.getByText('자녀 응답 대기', { exact: true }).waitFor();
     await childPage.goto(origin + '/child/mission');
     await childPage.getByRole('link', { name: '책 정리하기 상세' }).waitFor();
     await childPage.goto(origin + '/child/mission/request/receive/' + incoming.id);
@@ -168,9 +202,24 @@ async function verify(engine, browserType, width) {
     await childPage.getByRole('heading', { name: '책 정리하기' }).waitFor();
     const rejected = childPage.waitForResponse((r) => r.url().endsWith('/api/child/missions') && r.request().method() === 'PUT');
     await buttons(childPage, '거절').click();
-    assert.equal((await (await rejected).json()).response?.status, 5);
+    const cancelledMission = (await (await rejected).json()).response;
+    assert.equal(cancelledMission?.status, 5);
+    assert.ok(cancelledMission.completeDate);
     const history = await api(context.request, 'parent', '/missions/' + incoming.id, { bearer: guardian.token });
     assert.equal(history.data.status, 5);
+
+    for (const [page, role] of [[childPage, 'child'], [parentPage, 'parent']]) {
+      await page.goto(origin + '/' + role + '/mission/history');
+      const records = page.getByRole('list', { name: '지난 미션' });
+      const statusFilters = page.getByRole('group', { name: '기록 상태 필터' });
+      await buttons(statusFilters, '완료').click();
+      await records.getByRole('link', { name: /심부름 하기.*50,000원/ }).waitFor();
+      assert.equal(await records.getByRole('link', { name: /책 정리하기/ }).count(), 0);
+      await buttons(statusFilters, '취소').click();
+      await records.getByRole('link', { name: /책 정리하기.*20,000원/ }).waitFor();
+      assert.equal(await records.getByRole('link', { name: /심부름 하기/ }).count(), 0);
+      await save(page, role, 'mission-history', width, engine);
+    }
 
     // Test an actual lazy route delay so the screenshot checks the loading shell rather than a finished page.
     let release;
@@ -189,7 +238,7 @@ async function verify(engine, browserType, width) {
     await routeShell(childPage, 'child', width, engine);
     await routeShell(parentPage, 'parent', width, engine);
     assert.deepEqual(errors, []);
-    console.log(engine + ' ' + width + 'px: five-digit mission round trips, amount formatting, lazy skeleton, favicon and route title passed');
+    console.log(engine + ' ' + width + 'px: guardian home delivery, mission review from inbox, sent and past records, amount formatting, lazy skeleton, favicon and route title passed');
   } finally {
     await browser.close();
   }

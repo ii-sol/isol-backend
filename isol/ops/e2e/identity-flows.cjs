@@ -94,15 +94,19 @@ async function login(page, role, person) {
 }
 
 async function editProfile(page, role, person, width) {
+  await text(page, "2000-02-29").waitFor();
   await button(page, role === "child" ? "수정" : "내 정보 수정").click();
+  assert.equal(await page.getByRole("textbox", { name: "생년월일", exact: true }).inputValue(), "2000-02-29");
   await page.getByLabel("이름", exact).fill(person.updatedName);
   const updated = page.waitForResponse((res) => res.url().endsWith("/users") && res.request().method() === "PUT");
   await button(page, "저장").click();
   const receipt = await updated;
   assert.equal(receipt.status(), 200, role + " can save profile without changing phone");
+  assert.equal(receipt.request().postDataJSON().birthDate, "2000-02-29", role + " retains leap day when changing only name");
   assert.equal((await receipt.json()).response.phoneNum, person.phone);
   await page.reload();
   await text(page, person.updatedName).first().waitFor();
+  await text(page, "2000-02-29").waitFor();
   await checkViewport(page, width, role + "-identity-profile");
 }
 
@@ -140,6 +144,13 @@ async function unlinkFromChild(child) {
   await button(child, "연결 관리").click();
   await button(child, "우리엄마").click();
   await button(child, "연결 해제").click();
+  const dialog = child.getByRole("dialog", { name: "보호자 연결을 해제할까요?" });
+  await dialog.waitFor();
+  await child.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await button(child, "우리엄마").waitFor();
+  await button(child, "연결 해제").click();
+  await button(dialog, "연결 해제 확정").click();
   await text(child, "연결된 보호자가 없어요.").waitFor();
 }
 
@@ -147,10 +158,19 @@ async function settings(parent, childPerson, childId, width) {
   await parent.reload();
   await link(parent, childPerson.updatedName).click();
   await parent.waitForURL(address("parent", "/mypage/child/" + childId));
+  await text(parent, "2000-02-29").waitFor();
   await button(parent, "관리 조건 수정").click();
   await parent.getByRole("textbox", { name: "기준금리", exact: true }).fill("4.5");
-  await parent.getByRole("textbox", { name: "주문당 투자상한액 (만원)", exact: true }).fill("15");
-  await parent.getByRole("textbox", { name: "신청당 대출상한액 (만원)", exact: true }).fill("12");
+  const investLimit = parent.getByRole("textbox", { name: "주문당 투자 상한액 (원)", exact: true });
+  const loanLimit = parent.getByRole("textbox", { name: "신청당 대출 상한액 (원)", exact: true });
+  await investLimit.fill("150001");
+  await loanLimit.fill("120000");
+  assert.equal(await investLimit.inputValue(), "150,001");
+  assert.equal(await loanLimit.inputValue(), "120,000");
+  await button(parent, "관리 조건 저장").click();
+  await parent.getByRole("alert").filter({ hasText: "10,000원 단위" }).waitFor();
+  await investLimit.fill("150000");
+  assert.equal(await investLimit.inputValue(), "150,000");
   await checkViewport(parent, width, "parent-identity-settings");
   const response = parent.waitForResponse((res) => res.url().endsWith("/users/child-manage") && res.request().method() === "PUT");
   await button(parent, "관리 조건 저장").click();
@@ -163,6 +183,8 @@ async function settings(parent, childPerson, childId, width) {
   await text(parent, "관리 조건을 변경했어요.").waitFor();
   await parent.reload();
   await text(parent, "4.5 %").waitFor();
+  await text(parent, "150,000원").waitFor();
+  await text(parent, "120,000원").waitFor();
 }
 
 async function notificationFlow(parent, child, childPerson, parentPerson, width) {
@@ -241,6 +263,11 @@ async function run(browser, width) {
 
     await parent.goto(address("parent", "/mypage/child/" + childId));
     await button(parent, "아이 연결 삭제").click();
+    const unlink = parent.getByRole("dialog", { name: /아이와 연결을 해제할까요/ });
+    await button(unlink, "돌아가기").click();
+    await unlink.waitFor({ state: "hidden" });
+    await button(parent, "아이 연결 삭제").click();
+    await button(unlink, "연결 해제 확정").click();
     await parent.waitForURL(address("parent", "/mypage"));
     await text(parent, "연결된 자녀가 없어요.").waitFor();
     await child.goto(address("child", "/mypage"));

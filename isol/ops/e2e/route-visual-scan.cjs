@@ -20,7 +20,7 @@ const common = ["/", "/notification", "/activity/calendar", "/mypage", "/account
   "/invest/history", "/invest/tradehistory", "/invest/investhistory"];
 const childRoutes = [...common, "/education/practice", "/education/goals", "/education/goals/new", "/mypage/member",
   "/allowance/regular", "/allowance/irregular", "/allowance/irregular/create", "/allowance/irregular/history",
-  "/mission/amount", "/mission/member", "/loan/who"];
+  "/mission/amount", "/mission/member", "/loan/who", "/loan/complete"];
 const parentRoutes = [...common, "/education/goals", "/allowance", "/allowance/registration", "/allowance/update",
   "/allowance/history", "/account/money", "/account/send"];
 const aliases = {
@@ -88,7 +88,7 @@ async function fixtureDetails(context, role, token) {
   };
 }
 
-async function inventory({ role, page, routes, width, reports, issues, engineName }) {
+async function inventory({ role, page, routes, width, reports, issues, engineName, session }) {
   const pageErrors = [];
   const apiErrors = new Set();
   const onError = (error) => pageErrors.push(error.message);
@@ -108,8 +108,8 @@ async function inventory({ role, page, routes, width, reports, issues, engineNam
       if (include && !include.test(path)) continue;
       pageErrors.length = 0;
       apiErrors.clear();
-      const key = `${engineName}-${role}-${width}-${path === "/" ? "home" : path.slice(1).replace(/[^a-z0-9_-]+/gi, "-")}`;
-      let title, heading, viewportOverflow, skeletons;
+      const key = `${engineName}-${role}-${width}-${session}-${path === "/" ? "home" : path.slice(1).replace(/[^a-z0-9_-]+/gi, "-")}`;
+      let title, heading, viewportOverflow, skeletons, largestEmptyIllustration;
       try {
         const response = await page.goto(url(role, path), { waitUntil: "domcontentloaded" });
         assert.ok(response?.ok(), `Document failed with HTTP ${response?.status()}`);
@@ -132,19 +132,25 @@ async function inventory({ role, page, routes, width, reports, issues, engineNam
           .catch(() => {});
         await page.evaluate(() => document.fonts.ready);
         if (artifacts) await page.screenshot({ path: join(artifacts, key + ".png"), fullPage: true, animations: "disabled" });
-        [viewportOverflow, skeletons] = await page.evaluate(() => [
+        [viewportOverflow, skeletons, largestEmptyIllustration] = await page.evaluate(() => [
           document.documentElement.scrollWidth - innerWidth,
           document.querySelectorAll(".isol-skeleton[aria-busy='true']").length,
+          Math.max(0, ...Array.from(document.querySelectorAll("img[src*='/empty-']"), (image) => {
+            const { width, height } = image.getBoundingClientRect();
+            return Math.max(width, height);
+          })),
         ]);
         assert.ok(viewportOverflow <= 1, `Document overflows by ${viewportOverflow}px`);
+        assert.ok(largestEmptyIllustration <= 100, `Empty illustration exceeds 100px: ${largestEmptyIllustration}px`);
+        assert.ok([...apiErrors].every((entry) => !entry.includes("/proposal/invest/history/")), "Archived proposal list request failed");
         assert.deepEqual(pageErrors, []);
       } catch (error) {
-        issues.push({ engineName, role, width, path, message: error.message.split("\n").slice(0, 5).join("\n") });
+        issues.push({ engineName, role, width, path, session, message: error.message.split("\n").slice(0, 5).join("\n") });
         if (artifacts) await page.screenshot({ path: join(artifacts, key + "-failure.png"), fullPage: true }).catch(() => {});
       }
-      reports.push({ engine: engineName, width, role, path, end, title, heading, viewportOverflow, skeletons,
+      reports.push({ engine: engineName, width, role, path, end, title, heading, viewportOverflow, skeletons, largestEmptyIllustration, session,
         apiErrors: [...apiErrors], failed: issues.some((item) => item.engineName === engineName
-          && item.role === role && item.width === width && item.path === path) });
+          && item.role === role && item.width === width && item.path === path && item.session === session) });
     }
   } finally {
     page.off("pageerror", onError);
@@ -209,7 +215,7 @@ async function main() {
         const page = await context.newPage();
         page.setDefaultTimeout(5500);
         await inventory({ role, width, page, routes: ["/", "/signup", "/login", "/visual-scan-unmatched", ...(role === "child" ? ["/education/practice"] : [])],
-          reports, issues, engineName });
+          reports, issues, engineName, session: "guest" });
         const token = await authenticate(page, role);
         const details = await fixtureDetails(context, role, token);
         sessions[role] = { context, page, details };
@@ -217,13 +223,13 @@ async function main() {
       const { details: child } = sessions.child;
       const { details: parent, page: parentPage } = sessions.parent;
       assert.ok(parent.family.length, "The guardian fixture must already have a linked child.");
-      await parentPage.getByRole("button", { name: parent.family[0].name, exact: true }).first().click();
+      if (parent.family.length > 1) await parentPage.getByRole("button", { name: parent.family[0].name, exact: true }).first().click();
       for (const role of ["child", "parent"]) {
         const { page, context } = sessions[role];
         const details = detailRoutes(role, child, parent);
         skipped.set(role, details.skipped);
         const routes = [...(role === "child" ? childRoutes : parentRoutes), ...aliases[role], ...missingDraft[role], ...details.routes];
-        await inventory({ role, width, page, routes, reports, issues, engineName });
+        await inventory({ role, width, page, routes, reports, issues, engineName, session: "signed-in" });
         await context.close();
       }
     }

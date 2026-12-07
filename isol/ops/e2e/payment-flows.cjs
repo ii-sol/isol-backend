@@ -82,6 +82,17 @@ async function evidence(page, name) {
   }
 }
 
+async function openRequestFromInbox(page, message, destination) {
+  const incoming = page.getByRole("region", { name: /처리할 요청/ }).getByRole("link", { name: message });
+  await incoming.waitFor({ timeout: 25_000 });
+  assert.ok((await incoming.getAttribute("href")).includes(destination));
+  await Promise.all([
+    page.waitForResponse((res) => res.request().method() === "PATCH" && res.url().endsWith("/read")),
+    incoming.click(),
+  ]);
+  await page.waitForURL((url) => url.pathname === "/parent" + destination && url.searchParams.has("childId"));
+}
+
 async function archivedProposal(childPage, parentPage, childId, parentId) {
   const proposalId = Number(sql(`
     INSERT INTO isol_invest.invest_proposal
@@ -94,7 +105,14 @@ async function archivedProposal(childPage, parentPage, childId, parentId) {
   `));
   assert.ok(Number.isSafeInteger(proposalId) && proposalId > 0);
   for (const [page, role] of [[childPage, "child"], [parentPage, "parent"]]) {
-    await go(page, role, "/invest/history/" + proposalId);
+    await go(page, role, "/invest/history");
+    const entries = page.getByRole("list", { name: "이전 투자 제안" });
+    await button(page.getByRole("group", { name: "기록 상태 필터" }), "거절").click();
+    const entry = entries.getByRole("link", { name: /이전 제안 검증 메시지/ });
+    await entry.waitFor();
+    await evidence(page, role + "-archived-proposal-list");
+    await entry.press("Enter");
+    await page.waitForURL(`**/invest/history/${proposalId}`);
     await page.getByText("이전 제안 검증 메시지", { exact: true }).waitFor();
     await page.getByText("이전 제안 검증 응답", { exact: true }).waitFor();
     await page.reload();
@@ -216,8 +234,9 @@ async function createLoan(childPage, child, childToken, title) {
 async function loanFlow(childPage, parentPage, child, parent, childToken, parentToken) {
   const startingChildBalance = (await balance(child, "child", childToken)).balance;
   const startingParentBalance = (await balance(parent, "parent", parentToken)).balance;
+  await go(parentPage, "parent", "/notification");
   const declined = await createLoan(childPage, child, childToken, "검증 대출 거절");
-  await go(parentPage, "parent", `/loan/detail/${declined.id}`);
+  await openRequestFromInbox(parentPage, /검증아이님이 대출을 신청했어요/, `/loan/detail/${declined.id}`);
   await button(parentPage, "거절").click();
   await parentPage.getByRole("group", { name: "대출 신청 처리 확인" }).getByRole("button", { name: "확인", exact: true }).click();
   await parentPage.getByText("거절", { exact: true }).waitFor();
@@ -225,6 +244,38 @@ async function loanFlow(childPage, parentPage, child, parent, childToken, parent
   assert.equal(declinedDetail.value.status, 5);
   assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance);
   assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance);
+
+  for (const [page, role] of [[childPage, "child"], [parentPage, "parent"]]) {
+    await go(page, role, "/loan/history");
+    const filters = page.getByRole("group", { name: "기록 상태 필터" });
+    await button(filters, "완료").click();
+    await page.getByText("선택한 달에 해당하는 대출 기록이 없어요.").waitFor();
+    const illustration = page.locator('[role="status"] img');
+    assert.ok((await illustration.boundingBox()).width <= 72);
+    await evidence(page, role + "-loan-history-empty");
+    await button(filters, "거절").click();
+    const refused = page.getByRole("link", { name: /검증 대출 거절/ });
+    await refused.waitFor();
+    await evidence(page, role + "-loan-history-record");
+    const monthButton = page.getByRole("button", { name: /조회 월 선택/ });
+    await monthButton.click();
+    const monthDialog = page.getByRole("dialog", { name: "조회할 달 선택" });
+    await evidence(page, role + "-loan-history-month");
+    await button(monthDialog, "이전 해").click();
+    await button(monthDialog, "01월").click();
+    await refused.waitFor({ state: "hidden" });
+    await button(page, "다음 달").click();
+    assert.match(await monthButton.textContent(), /2월/);
+    await button(page, "이전 달").click();
+    assert.match(await monthButton.textContent(), /1월/);
+    await monthButton.click();
+    await button(monthDialog, "다음 해").click();
+    const month = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "2-digit" })
+      .formatToParts().find((part) => part.type === "month").value;
+    await button(monthDialog, `${month}월`).click();
+    await refused.press("Enter");
+    await page.waitForURL(`**/loan/${role === "child" ? "detail" : "detailOnGoing"}/${declined.id}`);
+  }
 
   const loan = await createLoan(childPage, child, childToken, "검증 대출");
   await go(parentPage, "parent", `/loan/detail/${loan.id}`);
@@ -327,6 +378,11 @@ async function main() {
     console.log("PASS child and guardian transfers, home ledger credit/debit, persistent receipts, balance and repeated key");
 
     const acceptedId = await createAllowance(childPage, parentId, 3300, "검증 용돈 지급");
+    await go(parentPage, "parent", "/notification");
+    await openRequestFromInbox(parentPage, /검증아이님이 용돈을 요청했어요/, `/allowance/requests/${acceptedId}`);
+    const noticeAfterRead = (await request(parent, "parent", "/notifications", { token: parentToken })).value
+      .find(({ targetType, targetId }) => targetType === "ALLOWANCE_REQUEST" && targetId === String(acceptedId));
+    assert.ok(noticeAfterRead.readAt && noticeAfterRead.actionRequired);
     await go(parentPage, "parent", "/allowance");
     const requestCard = parentPage.getByRole("article").filter({ hasText: "검증 용돈 지급" });
     const review = parentPage.getByRole("dialog", { name: "용돈 지급 확인" });
@@ -366,6 +422,9 @@ async function main() {
     await childPage.getByText("지급 완료", { exact: true }).waitFor();
     assert.equal((await balance(child, "child", childToken)).balance, 52600);
     assert.equal((await balance(parent, "parent", parentToken)).balance, 97400);
+    const noticeAfterPayment = (await request(parent, "parent", "/notifications", { token: parentToken })).value
+      .find(({ notificationSerialNumber }) => notificationSerialNumber === noticeAfterRead.notificationSerialNumber);
+    assert.equal(noticeAfterPayment.actionRequired, false);
     const declinedId = await createAllowance(childPage, parentId, 3500, "검증 용돈 거절");
     await refuseAllowance(parentPage, declinedId);
     const cancelledId = await createAllowance(childPage, parentId, 3700, "검증 용돈 취소");
