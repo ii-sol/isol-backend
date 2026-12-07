@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/ii-sol/frontend/dev/public/isol-icon.png" width="64" height="64" alt="iSOL">
+  <img src="docs/assets/isol-icon.png" width="64" height="64" alt="iSOL">
 </p>
 <h1 align="center">iSOL 백엔드</h1>
 <p align="center">용돈을 벌고, 쓰고, 모으면서 가족과 함께 돈을 배웁니다.</p>
@@ -92,7 +92,7 @@ ISOL_TUNNEL_SUBNET=172.29.242.0/28
 ISOL_ACCOUNT_SERVICE_READS_ENABLED=true
 ISOL_MISSION_REMOTE_ENABLED=true
 EOF
-bash "$isol_demo_dir/start.sh"
+COMPOSE_PROJECT_NAME=isol-demo bash "$isol_demo_dir/start.sh"
 ```
 
 자녀 웹은 `http://localhost:41810/child/`, 보호자 웹은 `http://localhost:41810/parent/`에서 엽니다. 테스트용 DB와 내부 서비스 인증 설정은 준비 스크립트가 생성합니다. 종목 시세·호가를 연결할 때는 메리츠 API 설정이 필요하며, 브라우저 E2E는 별도 Compose 프로젝트의 테스트 시세를 사용할 수 있습니다. 실제 도메인 연결과 기존 볼륨 업그레이드는 운영 가이드를 따릅니다. [운영 가이드](isol/ops/macos/README.md) · [테스트 시세와 E2E](isol/ops/e2e/README.md)
@@ -101,14 +101,14 @@ bash "$isol_demo_dir/start.sh"
 
 ```sh
 # isol-backend/isol
-./gradlew test
+./gradlew :server-common:test :server-ledger:test :server-mission:test
 ```
 
-2026년 12월 8일, 운영과 분리된 Compose 환경에서 다음을 확인했습니다.
+역할 API의 DB 통합 테스트는 격리된 MySQL과 MongoDB 환경에서 실행합니다. 2026년 12월 8일 운영과 분리된 Compose 환경에서 다음을 확인했습니다.
 
 - 원장·미션·시세를 한 서비스씩 중단하고 복구했습니다. 중단된 서비스에 의존하는 요청은 오류를 반환했고, 로그인과 독립된 기능은 계속 사용할 수 있었습니다.
 - 알림 저장소가 중단된 동안 생성한 미션을 보존했습니다. 서비스 재시작 뒤 보호자 알림이 한 건 도착했고, 잔액 보충과 동시 승인 재시도 뒤에도 미션 보상은 한 번 지급됐습니다.
-- 이전과 현재의 역할 API JAR을 순차로 교체해도 세션, 송금 영수증과 기존 미션을 확인할 수 있었습니다. Chromium과 WebKit에서 가족 송금, 미션, 용돈·대출, 금융 연습과 국내·미국 모의투자 흐름도 검증했습니다.
+- 이전과 현재의 역할 API JAR을 순차로 교체해도 세션, 송금 영수증과 기존 미션을 확인할 수 있었습니다. Chromium과 WebKit에서 가족 송금, 미션, 용돈·대출, 금융 연습과 국내·미국 모의투자 흐름을 검증했습니다. 320·768·1440px에서 라우트와 화면 상태 672건을 검사했습니다.
 
 [E2E 시나리오와 실행 방법](isol/ops/e2e/README.md)
 
