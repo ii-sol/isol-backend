@@ -129,10 +129,15 @@ async function inventory({ role, page, routes, width, reports, issues, engineNam
           assert.equal(await back.getAttribute("href"), `/${role}/invest`);
         }
         const loaders = page.locator(".isol-skeleton:visible");
-        await page.waitForFunction(() => ![...document.querySelectorAll(".isol-skeleton")].some((item) =>
-          item.getClientRects().length && getComputedStyle(item).visibility !== "hidden"), null, { timeout: 5000 })
-          .catch(() => {});
-        await page.evaluate(() => document.fonts.ready);
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        });
+        await page.waitForFunction(() => ![...document.querySelectorAll(".isol-skeleton, [aria-busy='true'], [role='status']")].some((item) => {
+          if (!item.getClientRects().length || getComputedStyle(item).visibility === "hidden") return false;
+          return item.matches(".isol-skeleton, [aria-busy='true']")
+            || /(?:확인(?:하는)?|불러오는|갱신하는) 중이에요\.?$/.test(item.textContent.trim());
+        }), null, { timeout: 6000 });
         skeletons = await loaders.count();
         if (artifacts) await page.screenshot({ path: join(artifacts, key + ".png"), fullPage: true, animations: "disabled" });
         [viewportOverflow, largestEmptyIllustration] = await page.evaluate(() => [
