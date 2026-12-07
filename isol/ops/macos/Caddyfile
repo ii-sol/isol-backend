@@ -47,11 +47,13 @@
 	handle /child/* {
 		root * /srv
 		try_files {path} /child/index.html
+		header Cache-Control no-cache
 		file_server
 	}
 	handle /parent/* {
 		root * /srv
 		try_files {path} /parent/index.html
+		header Cache-Control no-cache
 		file_server
 	}
 	handle {
