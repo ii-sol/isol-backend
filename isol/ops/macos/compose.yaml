@@ -1,0 +1,165 @@
+name: isol
+
+x-java: &java
+  image: eclipse-temurin:17-jre
+  restart: unless-stopped
+  environment:
+    TZ: Asia/Seoul
+
+x-api-environment: &api-environment
+  TZ: Asia/Seoul
+  JAVA_TOOL_OPTIONS: -Xms128m -Xmx384m -XX:ActiveProcessorCount=2
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?missing JWT_SECRET_KEY}
+  EXTERNAL_DB_URL: jdbc:mysql://mysql:3306/isol_external
+  EXTERNAL_DB_USERNAME: isol_api
+  EXTERNAL_DB_PASSWORD: ${MYSQL_API_PASSWORD:?missing MYSQL_API_PASSWORD}
+  ALLOWANCE_DB_URL: jdbc:mysql://mysql:3306/isol_allowance
+  ALLOWANCE_DB_USERNAME: isol_api
+  ALLOWANCE_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  INVEST_DB_URL: jdbc:mysql://mysql:3306/isol_invest
+  INVEST_DB_USERNAME: isol_api
+  INVEST_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  LOAN_DB_URL: jdbc:mysql://mysql:3306/isol_loan
+  LOAN_DB_USERNAME: isol_api
+  LOAN_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  MISSION_DB_URL: jdbc:mysql://mysql:3306/isol_mission
+  MISSION_DB_USERNAME: isol_api
+  MISSION_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  USER_DB_URL: jdbc:mysql://mysql:3306/isol_user
+  USER_DB_USERNAME: isol_api
+  USER_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  ISOL_ACTIVITY_DB_URL: jdbc:mysql://mysql:3306/isol_activity
+  ISOL_ACTIVITY_DB_USERNAME: isol_api
+  ISOL_ACTIVITY_DB_PASSWORD: ${MYSQL_API_PASSWORD}
+  NOTIFICATION_DB_URI: mongodb://isol_api:${MONGO_API_PASSWORD:?missing MONGO_API_PASSWORD}@mongo:27017/notificationDatabase
+  ISOL_ACCOUNT_SERVICE_URL: http://127.0.0.1:8083
+  ISOL_ACCOUNT_SERVICE_KEY: ${ISOL_ACCOUNT_SERVICE_KEY:?missing ISOL_ACCOUNT_SERVICE_KEY}
+  ISOL_MARKET_SERVICE_URL: http://market:8082
+  ISOL_MARKET_SERVICE_KEY: ${ISOL_MARKET_SERVICE_KEY:?missing ISOL_MARKET_SERVICE_KEY}
+  ISOL_LOAN_SERVICING_ENABLED: 'true'
+  ISOL_ALLOWANCE_RECONCILE_PAYMENTS: 'true'
+  ISOL_MONTHLY_ALLOWANCE_CUTOVER: ${ISOL_MONTHLY_ALLOWANCE_CUTOVER:?missing ISOL_MONTHLY_ALLOWANCE_CUTOVER}
+  PRODUCTION: ${LEGACY_MARKET_URL:-http://127.0.0.1:1}
+  APP_KEY: ${LEGACY_MARKET_KEY:-}
+  APP_SECRET: ${LEGACY_MARKET_SECRET:-}
+  AUTHORIZATION: ${LEGACY_MARKET_ACCESS_TOKEN:-}
+  DART_URL: ${DART_URL:-http://127.0.0.1:1}
+  DART_KEY: ${DART_KEY:-}
+
+services:
+  mysql:
+    image: mysql:8.4.11
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?missing MYSQL_ROOT_PASSWORD}
+      MYSQL_API_PASSWORD: ${MYSQL_API_PASSWORD}
+      MYSQL_LEDGER_PASSWORD: ${MYSQL_LEDGER_PASSWORD:?missing MYSQL_LEDGER_PASSWORD}
+    command: [--innodb-buffer-pool-size=128M, --mysqlx=OFF]
+    volumes:
+      - mysql:/var/lib/mysql
+      - ./mysql-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$$MYSQL_API_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u isol_api -Nse "SELECT 1 FROM isol_external.isol_account_transfer LIMIT 1"']
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 30s
+
+  mongo:
+    image: mongo:8.0
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?missing MONGO_ROOT_PASSWORD}
+      MONGO_API_PASSWORD: ${MONGO_API_PASSWORD}
+    command: [--wiredTigerCacheSizeGB, '0.25']
+    volumes:
+      - mongo:/data/db
+      - ./mongo-init.js:/docker-entrypoint-initdb.d/01-isol.js:ro
+    healthcheck:
+      test: [CMD-SHELL, 'mongosh --quiet "mongodb://isol_api:$$MONGO_API_PASSWORD@127.0.0.1:27017/notificationDatabase" --eval "db.adminCommand({ping:1}).ok" | grep -qx 1']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ledger:
+    <<: *java
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Seoul
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx192m -XX:ActiveProcessorCount=2
+      ISOL_ACCOUNT_SERVICE_KEY: ${ISOL_ACCOUNT_SERVICE_KEY}
+      ISOL_ACCOUNT_WRITER_DB_URL: jdbc:mysql://mysql:3306/isol_external
+      ISOL_ACCOUNT_WRITER_DB_USERNAME: isol_ledger
+      ISOL_ACCOUNT_WRITER_DB_PASSWORD: ${MYSQL_LEDGER_PASSWORD}
+    entrypoint: [java, -jar, /app.jar, --server.port=8083]
+    volumes:
+      - ./jars/server-ledger.jar:/app.jar:ro
+
+  market:
+    <<: *java
+    environment:
+      TZ: Asia/Seoul
+      JAVA_TOOL_OPTIONS: -Xms64m -Xmx192m -XX:ActiveProcessorCount=2
+      ISOL_MARKET_SERVICE_KEY: ${ISOL_MARKET_SERVICE_KEY}
+      MERITZ_APP_KEY: ${MERITZ_APP_KEY:-}
+      MERITZ_APP_SECRET: ${MERITZ_APP_SECRET:-}
+      MERITZ_MAC_ADDRESS: ${MERITZ_MAC_ADDRESS:-}
+      ISOL_MERITZ_MASTER_DIR: ${ISOL_MERITZ_MASTER_DIR:-}
+    entrypoint: [java, -jar, /app.jar, --server.address=0.0.0.0, --server.port=8082]
+    volumes:
+      - ./jars/server-market.jar:/app.jar:ro
+      - ./master:/master:ro
+
+  child:
+    <<: *java
+    network_mode: service:ledger
+    depends_on:
+      ledger: {condition: service_started, restart: true}
+      market: {condition: service_started}
+      mongo: {condition: service_healthy}
+    environment:
+      <<: *api-environment
+      SERVER_PORT: '8080'
+    entrypoint: [java, -jar, /app.jar]
+    volumes:
+      - ./jars/server-child.jar:/app.jar:ro
+
+  parent:
+    <<: *java
+    network_mode: service:ledger
+    depends_on:
+      ledger: {condition: service_started, restart: true}
+      market: {condition: service_started}
+      mongo: {condition: service_healthy}
+    environment:
+      <<: *api-environment
+      SERVER_PORT: '8081'
+    entrypoint: [java, -jar, /app.jar]
+    volumes:
+      - ./jars/server-parent.jar:/app.jar:ro
+
+  web:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [child, parent]
+    ports:
+      - 127.0.0.1:${ISOL_WEB_PORT:-41800}:80
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./public:/srv:ro
+
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    profiles: [public]
+    depends_on: [web]
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    command: [tunnel, --no-autoupdate, run]
+
+volumes:
+  mysql:
+  mongo:

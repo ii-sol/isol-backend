@@ -1,0 +1,43 @@
+:80 {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+	}
+
+	@root path /
+	redir @root /child/ 302
+	redir /child /child/ 308
+	redir /parent /parent/ 308
+
+	handle_path /api/child/* {
+		rewrite * /api{uri}
+		header Cache-Control no-store
+		reverse_proxy ledger:8080
+	}
+	handle_path /api/parent/* {
+		rewrite * /api{uri}
+		header Cache-Control no-store
+		reverse_proxy ledger:8081
+	}
+
+	@assets path /child/assets/* /parent/assets/* /child/stock-logos/* /parent/stock-logos/*
+	handle @assets {
+		root * /srv
+		file_server
+	}
+	handle /child/* {
+		root * /srv
+		try_files {path} /child/index.html
+		file_server
+	}
+	handle /parent/* {
+		root * /srv
+		try_files {path} /parent/index.html
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
