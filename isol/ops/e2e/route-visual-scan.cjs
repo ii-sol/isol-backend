@@ -70,9 +70,9 @@ async function resource(context, role, token, path) {
 }
 
 async function fixtureDetails(context, role, token) {
-  const [family, loans, plans, allowanceRequests, missionsPending, missionsOngoing, goals] = await Promise.all(
+  const [family, loans, plans, allowanceRequests, missionsPending, missionsOngoing, goals, archivedGoals] = await Promise.all(
     (role === "child" ? ["/users/my-family", "/loan", "/v2/allowance-plans", "/v2/allowance/requests",
-      "/missions/pending", "/missions/ongoing", "/v2/education/goals"] : ["/users/my-family"])
+      "/missions/pending", "/missions/ongoing", "/v2/education/goals", "/v2/education/goals?archived=true"] : ["/users/my-family"])
       .map((path) => resource(context, role, token, path)),
   );
   const loan = loans?.find(({ status }) => status === 3) ?? loans?.[0];
@@ -84,7 +84,7 @@ async function fixtureDetails(context, role, token) {
     plan: plans?.find(({ status }) => status === "ACTIVE")?.planId ?? plans?.[0]?.planId,
     allowance: allowanceRequests?.[0]?.id,
     mission: process.env.ISOL_E2E_ROUTE_MISSION_ID ?? missionsPending?.[0]?.id ?? missionsOngoing?.[0]?.id,
-    goal: goals?.[0]?.id,
+    goal: goals?.[0]?.id ?? archivedGoals?.[0]?.id,
   };
 }
 

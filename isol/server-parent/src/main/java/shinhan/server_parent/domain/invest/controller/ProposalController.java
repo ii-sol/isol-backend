@@ -2,6 +2,7 @@ package shinhan.server_parent.domain.invest.controller;
 
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -9,6 +10,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 import shinhan.server_common.domain.account.entity.Account;
 import shinhan.server_common.domain.invest.dto.InvestProposalDetailResponse;
 import shinhan.server_common.domain.invest.dto.InvestProposalHistoryResponse;
@@ -34,6 +36,7 @@ import shinhan.server_parent.domain.user.service.UserService;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @RestController
 @RequestMapping("/api/proposal")
@@ -82,6 +85,21 @@ public class ProposalController {
             investProposalHistoryResponse.setRecieverName(string);
         }
         return ApiUtils.success(result);
+    }
+
+    @GetMapping("/invest/{proposalId}")
+    public ApiResult<InvestProposalDetailResponse> archivedDetail(@PathVariable int proposalId,
+            @RequestParam("csn") long childId) throws AuthException {
+        long parentId = jwtService.getUserInfo().getSn();
+        boolean linked = userService.getFamilyInfo(parentId).stream().anyMatch(member -> member.getSn() == childId);
+        if (!linked) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "연결된 자녀의 제안만 볼 수 있습니다.");
+        }
+        InvestProposal proposal = investProposalServiceParent.getProposalInvestDetail(proposalId, parentId);
+        if (!Objects.equals(proposal.getChildSn(), childId)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "이전 투자 제안을 찾을 수 없습니다.");
+        }
+        return ApiUtils.success(investProposalService.archivedDetail(proposal));
     }
 
     //투자제안 상세보기

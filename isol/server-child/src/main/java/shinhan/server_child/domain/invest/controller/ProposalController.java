@@ -65,6 +65,13 @@ public class ProposalController {
         return ApiUtils.success(result);
     }
 
+    @GetMapping("/invest/{proposalId}")
+    public ApiResult<InvestProposalDetailResponse> archivedDetail(@PathVariable int proposalId) throws AuthException {
+        long childId = jwtService.getUserInfo().getSn();
+        return ApiUtils.success(investProposalService.archivedDetail(
+                investProposalServiceChild.getProposalInvestDetail(proposalId, childId)));
+    }
+
     //투자 제안 디테일
     @GetMapping("/invest/{proposalId}/{year}")
     public ApiResult getInvestProposalDetail(@PathVariable("proposalId") int proposalId,

@@ -18,7 +18,7 @@ assert.ok(runtime, "ISOL_E2E_RUNTIME must name the isolated Docker Compose direc
 
 function sql(statement) {
   return execFileSync("docker", ["--context", dockerContext, "compose", "-p", project, "exec", "-T", "mysql", "sh",
-    "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --batch --skip-column-names'], {
+    "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --default-character-set=utf8mb4 --batch --skip-column-names'], {
     cwd: runtime, input: statement, encoding: "utf8", env: { ...process.env, ISOL_WEB_PORT: origin.port },
   }).trim();
 }
@@ -79,6 +79,27 @@ async function evidence(page, name) {
   if (artifacts) {
     fs.mkdirSync(artifacts, { recursive: true });
     await page.screenshot({ path: path.join(artifacts, `${name}-${page.viewportSize().width}.png`), fullPage: true, animations: "disabled" });
+  }
+}
+
+async function archivedProposal(childPage, parentPage, childId, parentId) {
+  const proposalId = Number(sql(`
+    INSERT INTO isol_invest.invest_proposal
+      (child_sn, parent_sn, create_date, message, quantity, status, ticker, trading_code)
+    VALUES (${childId}, ${parentId}, NOW(), '이전 제안 검증 메시지', 3, 5, '005930', 1);
+    SET @proposal = LAST_INSERT_ID();
+    INSERT INTO isol_invest.invest_proposal_response (create_date, message, proposal_id)
+    VALUES (NOW(), '이전 제안 검증 응답', @proposal);
+    SELECT @proposal;
+  `));
+  assert.ok(Number.isSafeInteger(proposalId) && proposalId > 0);
+  for (const [page, role] of [[childPage, "child"], [parentPage, "parent"]]) {
+    await go(page, role, "/invest/history/" + proposalId);
+    await page.getByText("이전 제안 검증 메시지", { exact: true }).waitFor();
+    await page.getByText("이전 제안 검증 응답", { exact: true }).waitFor();
+    await page.reload();
+    await page.getByText("이전 제안 검증 메시지", { exact: true }).waitFor();
+    await evidence(page, role + "-archived-proposal");
   }
 }
 
@@ -280,6 +301,9 @@ async function main() {
     await parentPage.getByRole("button", { name: childFixture.name }).first().click();
     await Promise.all([evidence(childPage, "child-home"), evidence(parentPage, "parent-home")]);
     console.log("PASS linked child and guardian with disposable DB accounts");
+    await archivedProposal(childPage, parentPage, childId, parentId);
+    console.log("PASS both roles restored the same archived proposal and guardian reply after reload");
+    if (process.env.ISOL_E2E_ARCHIVE_ONLY === "1") return;
 
     const transferResult = await transfer(childPage, true, parentAccount.accountNum, 2000);
     const replay = await request(child, "child", "/v2/transfers", {
