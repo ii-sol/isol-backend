@@ -1,0 +1,390 @@
+const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
+const { randomInt } = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { chromium, webkit } = require("playwright");
+
+const origin = new URL(process.env.ISOL_E2E_BASE_URL ?? "http://127.0.0.1:41810");
+const runtime = process.env.ISOL_E2E_RUNTIME;
+const project = process.env.ISOL_E2E_PROJECT ?? "isol-e2e-money";
+const dockerContext = process.env.ISOL_E2E_DOCKER_CONTEXT ?? "colima-isol";
+const artifacts = process.env.ISOL_E2E_ARTIFACTS;
+assert.equal(process.env.ISOL_E2E_ISOLATED, "1", "Run only against a disposable copy of iSOL.");
+assert.equal(origin.hostname, "127.0.0.1");
+assert.notEqual(origin.port, "41800", "Refusing to use the normal deployment's port.");
+assert.match(project, /^isol-e2e-[a-z0-9-]+$/);
+assert.ok(runtime, "ISOL_E2E_RUNTIME must name the isolated Docker Compose directory.");
+
+function sql(statement) {
+  return execFileSync("docker", ["--context", dockerContext, "compose", "-p", project, "exec", "-T", "mysql", "sh",
+    "-c", 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot --batch --skip-column-names'], {
+    cwd: runtime, input: statement, encoding: "utf8", env: { ...process.env, ISOL_WEB_PORT: origin.port },
+  }).trim();
+}
+
+const phone = () => `010-0066-${String(randomInt(10000)).padStart(4, "0")}`;
+const accountInfo = "709463";
+const amount = (value) => `${value.toLocaleString("ko-KR")}원`;
+
+async function request(context, role, endpoint, options = {}) {
+  const { method = "GET", data, token, status = 200, headers = {} } = options;
+  const result = await context.request.fetch(new URL(`/api/${role}${endpoint}`, origin).href, {
+    method, data, headers: { ...headers, ...(token ? { Authorization: token } : {}) },
+  });
+  const json = await result.json();
+  const accepted = Array.isArray(status) ? status : [status];
+  assert.ok(accepted.includes(result.status()),
+    `${role} ${method} ${endpoint}: HTTP ${result.status()} · ${json.error?.message ?? "unexpected status"}`);
+  assert.equal(json.success, result.status() < 400);
+  return { value: json.response, token: result.headers().authorization };
+}
+
+async function enroll(context, role, name) {
+  let phoneNum;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    phoneNum = phone();
+    if ((await request(context, role, "/auth/useful-phone", { method: "POST", status: [200, 409], data: { phoneNum } })).value) break;
+    phoneNum = null;
+  }
+  assert.ok(phoneNum, "No unused phone number remained in the test range.");
+  await request(context, role, "/auth/join", {
+    method: "POST", data: { name, phoneNum, birthDate: "2012-02-29", profileId: 1, accountInfo },
+  });
+  return { name, phoneNum };
+}
+
+async function signInApi(context, role, { phoneNum }) {
+  return request(context, role, "/auth/login", { method: "POST", data: { phoneNum, accountInfo } });
+}
+
+async function signIn(page, role, { phoneNum }) {
+  await page.goto(new URL(`/${role}/login`, origin).href);
+  await page.getByLabel("전화번호", { exact: true }).fill(phoneNum);
+  await page.getByLabel("비밀번호", { exact: true }).fill(accountInfo);
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await page.waitForURL(new URL(`/${role}/`, origin).href);
+}
+
+function go(page, role, route) {
+  return page.goto(new URL(`/${role}${route}`, origin).href);
+}
+
+function button(page, name) {
+  return page.getByRole("button", { name, exact: true });
+}
+
+async function evidence(page, name) {
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false, `${name}: horizontal overflow`);
+  if (artifacts) {
+    fs.mkdirSync(artifacts, { recursive: true });
+    await page.screenshot({ path: path.join(artifacts, `${name}-${page.viewportSize().width}.png`), fullPage: true, animations: "disabled" });
+  }
+}
+
+async function balance(context, role, token) {
+  return (await request(context, role, role === "child" ? "/account/1" : "/account/3", { token })).value;
+}
+
+async function transfer(browserPage, childToParent, receiverAccountNum, value) {
+  const role = childToParent ? "child" : "parent";
+  await go(browserPage, role, "/account/select");
+  await browserPage.getByLabel("받는 계좌번호", { exact: true }).fill(receiverAccountNum);
+  await button(browserPage, childToParent ? "받는 계좌 확인" : "다음").click();
+  const field = browserPage.getByLabel("보낼 금액 (원)", { exact: true });
+  await field.pressSequentially(String(value));
+  assert.equal(await field.inputValue(), value.toLocaleString("en-US"));
+  await button(browserPage, childToParent ? "송금 검토" : "다음").click();
+  await evidence(browserPage, role + "-transfer-review");
+  const [submitted] = await Promise.all([
+    browserPage.waitForResponse((res) => new URL(res.url()).pathname.endsWith("/v2/transfers")
+      && res.request().method() === "POST"),
+    button(browserPage, "보내기").click(),
+  ]);
+  const receipt = (await submitted.json()).response;
+  assert.equal(submitted.status(), 201);
+  assert.equal(receipt.amountWon, value);
+  await browserPage.getByText(amount(value), { exact: true }).waitFor();
+  await browserPage.reload();
+  await browserPage.getByText(amount(value), { exact: true }).waitFor();
+  await evidence(browserPage, role + "-transfer-receipt");
+  return { receipt, key: submitted.request().headers()["idempotency-key"], body: submitted.request().postDataJSON() };
+}
+
+async function createAllowance(page, parentId, value, message) {
+  await go(page, "child", "/allowance/irregular/create");
+  const radio = page.locator(`input[type="radio"][value="${parentId}"]`);
+  await radio.focus();
+  await radio.press("Space");
+  assert.equal(await radio.isChecked(), true);
+  const amountField = page.getByLabel("요청 금액 (원)", { exact: true });
+  await amountField.pressSequentially(String(value));
+  assert.equal(await amountField.inputValue(), value.toLocaleString("en-US"));
+  await evidence(page, "child-allowance-create");
+  await page.getByLabel("용돈이 필요한 이유", { exact: true }).fill(message);
+  await button(page, "요청 검토").click();
+  await evidence(page, "child-allowance-review");
+  const [submitted] = await Promise.all([
+    page.waitForResponse((res) => new URL(res.url()).pathname.endsWith("/v2/allowance/requests")
+      && res.request().method() === "POST"),
+    button(page, "용돈 요청 보내기").click(),
+  ]);
+  assert.equal(submitted.status(), 201);
+  const body = (await submitted.json()).response;
+  await page.waitForURL(`**/allowance/irregular/${body.id}`);
+  await evidence(page, "child-allowance-request");
+  return body.id;
+}
+
+async function decideAllowance(page, id, approve) {
+  await go(page, "parent", `/allowance/requests/${id}`);
+  await button(page, approve ? "승인" : "거절").click();
+  await page.getByRole("group", { name: "용돈 요청 처리 확인" }).getByRole("button", { name: "확인", exact: true }).click();
+  await page.getByText(approve ? "지급 완료" : "거절", { exact: true }).waitFor();
+  await evidence(page, "parent-allowance-request");
+}
+
+async function regularAllowance(parentPage, childPage, parentContext, parentToken, childId) {
+  await go(parentPage, "parent", "/allowance/registration");
+  await parentPage.getByLabel("매달 보낼 금액 (원)", { exact: true }).fill("4300");
+  await parentPage.getByLabel("지급 기간 (개월)", { exact: true }).fill("2");
+  await button(parentPage, "다음").click();
+  await evidence(parentPage, "parent-regular-review");
+  await button(parentPage, "정기 용돈 등록").click();
+  await parentPage.waitForURL("**/parent/allowance");
+  const { value: plans } = await request(parentContext, "parent", `/v2/allowance-plans?childId=${childId}`, { token: parentToken });
+  const plan = plans.find((item) => item.status === "ACTIVE");
+  assert.ok(plan, "The plan must be active.");
+  assert.equal(plan.amountWon, 4300);
+  await go(childPage, "child", `/allowance/regular/${plan.planId}`);
+  await childPage.getByRole("heading", { name: "정기 용돈 회차", exact: true }).waitFor();
+  await childPage.getByText("받을 예정", { exact: true }).first().waitFor();
+  await evidence(childPage, "child-regular-occurrences");
+  await go(parentPage, "parent", `/allowance/plans/${plan.planId}/occurrences`);
+  await parentPage.getByRole("list", { name: "지급 회차 목록" }).waitFor();
+  await evidence(parentPage, "parent-regular-occurrences");
+  return plan.planId;
+}
+
+async function createLoan(childPage, child, childToken, title) {
+  await go(childPage, "child", "/loan/who");
+  await childPage.getByRole("button", { name: "검증보호자", exact: false }).click();
+  await button(childPage, "다음").click();
+  await childPage.waitForURL("**/loan/money");
+  await button(childPage, "1").click();
+  await button(childPage, "2").click();
+  await button(childPage, "00").click();
+  await button(childPage, "0").click();
+  await button(childPage, "다음").click();
+  await childPage.waitForURL("**/loan/period");
+  await button(childPage, "2개월").click();
+  await button(childPage, "다음").click();
+  await childPage.getByLabel("대출 신청 제목", { exact: true }).fill(title);
+  await childPage.getByLabel("보호자에게 보낼 메시지", { exact: true }).fill("대출 절차를 연습해요");
+  await button(childPage, "다음").click();
+  await evidence(childPage, "child-loan-review");
+  await button(childPage, "대출 신청 보내기").click();
+  await childPage.waitForURL("**/loan/complete");
+  const { value: loans } = await request(child, "child", "/loan", { token: childToken });
+  const loan = loans.find((item) => item.title === title);
+  assert.equal(loan.amount, 12000);
+  assert.equal(loan.status, 1);
+  return loan;
+}
+
+async function loanFlow(childPage, parentPage, child, parent, childToken, parentToken) {
+  const startingChildBalance = (await balance(child, "child", childToken)).balance;
+  const startingParentBalance = (await balance(parent, "parent", parentToken)).balance;
+  const declined = await createLoan(childPage, child, childToken, "검증 대출 거절");
+  await go(parentPage, "parent", `/loan/detail/${declined.id}`);
+  await button(parentPage, "거절").click();
+  await parentPage.getByRole("group", { name: "대출 신청 처리 확인" }).getByRole("button", { name: "확인", exact: true }).click();
+  await parentPage.getByText("거절", { exact: true }).waitFor();
+  const declinedDetail = await request(child, "child", `/loan/detail/${declined.id}`, { token: childToken });
+  assert.equal(declinedDetail.value.status, 5);
+  assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance);
+  assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance);
+
+  const loan = await createLoan(childPage, child, childToken, "검증 대출");
+  await go(parentPage, "parent", `/loan/detail/${loan.id}`);
+  await parentPage.getByRole("heading", { name: "검증 대출", exact: true }).waitFor();
+  await evidence(parentPage, "parent-loan-decision");
+  await button(parentPage, "신청 승인").click();
+  await parentPage.getByRole("group", { name: "대출 신청 처리 확인" }).getByRole("button", { name: "확인", exact: true }).click();
+  await button(parentPage, "대출금 지급").click();
+  await button(parentPage, "지급 확인").click();
+  await parentPage.getByText("지급 완료", { exact: true }).waitFor();
+  assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance + 12000);
+  assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance - 12000);
+  await evidence(parentPage, "parent-loan-funded");
+
+  await go(childPage, "child", `/loan/detail/${loan.id}`);
+  await button(childPage, "남은 금액 전부 입력").click();
+  const amountField = childPage.getByLabel("납부할 금액 (원)", { exact: true });
+  const paid = Number((await amountField.inputValue()).replaceAll(",", ""));
+  assert.ok(paid >= 6000);
+  assert.equal(await amountField.inputValue(), paid.toLocaleString("en-US"));
+  await button(childPage, "상환 검토").click();
+  await evidence(childPage, "child-loan-repayment-review");
+  await button(childPage, "상환 확정").click();
+  await childPage.waitForURL("**/repayments/*");
+  await childPage.getByText("납부한 금액", { exact: true }).waitFor();
+  await childPage.reload();
+  await childPage.getByText("납부한 금액", { exact: true }).waitFor();
+  await evidence(childPage, "child-loan-repayment-receipt");
+  assert.equal((await balance(child, "child", childToken)).balance, startingChildBalance + 12000 - paid);
+  assert.equal((await balance(parent, "parent", parentToken)).balance, startingParentBalance - 12000 + paid);
+  const { value: summary } = await request(parent, "parent", `/v2/loans/${loan.id}`, { token: parentToken });
+  assert.equal(summary.installments.length, 2);
+  assert.equal(summary.repayments.length, 1);
+  return loan.id;
+}
+
+async function main() {
+  const browserType = process.env.ISOL_E2E_BROWSER === "webkit" ? webkit : chromium;
+  const childWidth = Number(process.env.ISOL_E2E_CHILD_WIDTH ?? "320");
+  const parentWidth = Number(process.env.ISOL_E2E_PARENT_WIDTH ?? "1440");
+  const browser = await browserType.launch();
+  const child = await browser.newContext({ viewport: { width: childWidth, height: 850 } });
+  const parent = await browser.newContext({ viewport: { width: parentWidth, height: 850 } });
+  const childPage = await child.newPage();
+  const parentPage = await parent.newPage();
+  const pageErrors = [];
+  for (const page of [childPage, parentPage]) {
+    page.setDefaultTimeout(10000);
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+  }
+  try {
+    const childFixture = await enroll(child, "child", "검증아이");
+    const parentFixture = await enroll(parent, "parent", "검증부모");
+    const login = await signInApi(child, "child", childFixture);
+    const linked = await request(child, "child", "/users", {
+      method: "POST", token: login.token, data: { phoneNum: parentFixture.phoneNum, parentsAlias: "검증보호자" },
+    });
+    const guardian = await signInApi(parent, "parent", parentFixture);
+    const childId = linked.value.sn;
+    const parentId = guardian.value.sn;
+    assert.ok(Number.isSafeInteger(childId) && Number.isSafeInteger(parentId));
+    assert.deepEqual(linked.value.familyInfo.map(({ sn }) => sn), [parentId]);
+    assert.deepEqual(guardian.value.familyInfo.map(({ sn }) => sn), [childId]);
+    const childToken = linked.token ?? login.token;
+    const parentToken = guardian.token;
+    assert.equal(sql(`UPDATE isol_external.account SET balance=50000 WHERE user_sn=${childId} AND status=1; SELECT ROW_COUNT();`), "1");
+    assert.equal(sql(`UPDATE isol_external.account SET balance=100000 WHERE user_sn=${parentId} AND status=3; SELECT ROW_COUNT();`), "1");
+    const childAccount = await balance(child, "child", childToken);
+    const parentAccount = await balance(parent, "parent", parentToken);
+    await request(parent, "parent", "/users/child-manage", {
+      method: "PUT", token: parentToken, data: { childSn: childId, baseRate: 3.5, loanLimit: 5, investLimit: 10 },
+    });
+    await Promise.all([signIn(childPage, "child", childFixture), signIn(parentPage, "parent", parentFixture)]);
+    await parentPage.getByRole("button", { name: childFixture.name }).first().click();
+    await Promise.all([evidence(childPage, "child-home"), evidence(parentPage, "parent-home")]);
+    console.log("PASS linked child and guardian with disposable DB accounts");
+
+    const transferResult = await transfer(childPage, true, parentAccount.accountNum, 2000);
+    const replay = await request(child, "child", "/v2/transfers", {
+      method: "POST", token: childToken, headers: { "Idempotency-Key": transferResult.key }, data: transferResult.body, status: 201,
+    });
+    assert.equal(transferResult.receipt.id, replay.value.id);
+    await request(parent, "parent", `/v2/transfers/${replay.value.id}`, { token: parentToken, status: 404 });
+    assert.equal((await balance(child, "child", childToken)).balance, 48000);
+    assert.equal((await balance(parent, "parent", parentToken)).balance, 102000);
+    await transfer(parentPage, false, childAccount.accountNum, 1300);
+    assert.equal((await balance(child, "child", childToken)).balance, 49300);
+    assert.equal((await balance(parent, "parent", parentToken)).balance, 100700);
+    for (const [page, role, outgoing, incoming] of [[childPage, "child", 2000, 1300], [parentPage, "parent", 1300, 2000]]) {
+      await go(page, role, "/");
+      await page.getByRole("link", { name: "계좌 입출금 내역", exact: true }).click();
+      await page.getByRole("heading", { name: "계좌 입출금 내역", exact: true }).waitFor();
+      await page.getByText("−" + amount(outgoing), { exact: true }).waitFor();
+      await page.getByText("+" + amount(incoming), { exact: true }).waitFor();
+      await evidence(page, role + "-account-history");
+    }
+    console.log("PASS child and guardian transfers, home ledger credit/debit, persistent receipts, balance and repeated key");
+
+    const acceptedId = await createAllowance(childPage, parentId, 3300, "검증 용돈 지급");
+    await decideAllowance(parentPage, acceptedId, true);
+    await go(childPage, "child", `/allowance/irregular/${acceptedId}`);
+    await childPage.getByText("지급 완료", { exact: true }).waitFor();
+    assert.equal((await balance(child, "child", childToken)).balance, 52600);
+    assert.equal((await balance(parent, "parent", parentToken)).balance, 97400);
+    const declinedId = await createAllowance(childPage, parentId, 3500, "검증 용돈 거절");
+    await decideAllowance(parentPage, declinedId, false);
+    const cancelledId = await createAllowance(childPage, parentId, 3700, "검증 용돈 취소");
+    await button(childPage, "요청 취소").click();
+    await button(childPage, "취소 확정").click();
+    await childPage.getByText("취소", { exact: true }).waitFor();
+    const cancelled = await request(child, "child", `/v2/allowance/requests/${cancelledId}`, { token: childToken });
+    assert.equal(cancelled.value.status, 6);
+    assert.equal((await balance(child, "child", childToken)).balance, 52600);
+    console.log("PASS allowance request, approval and payment, refusal, cancellation");
+
+    const planId = await regularAllowance(parentPage, childPage, parent, parentToken, childId);
+    await go(parentPage, "parent", `/allowance/update/${planId}`);
+    const scheduledAmount = parentPage.getByLabel("매달 보낼 금액 (원)", { exact: true });
+    await scheduledAmount.fill("4700");
+    assert.equal(await scheduledAmount.inputValue(), "4,700");
+    await button(parentPage, "다음").click();
+    await button(parentPage, "정기 용돈 변경").click();
+    await parentPage.waitForURL("**/parent/allowance");
+    const { value: nextPlans } = await request(parent, "parent", `/v2/allowance-plans?childId=${childId}`, { token: parentToken });
+    assert.equal(nextPlans.find((item) => item.status === "ACTIVE").amountWon, 4700);
+    await button(parentPage, "해지하기").click();
+    await button(parentPage, "해지 확인").click();
+    await parentPage.getByText("등록된 정기 용돈이 없어요.", { exact: true }).waitFor();
+    console.log("PASS regular allowance registration, both schedule views, change and cancellation");
+
+    const loanId = await loanFlow(childPage, parentPage, child, parent, childToken, parentToken);
+    assert.ok(loanId > 0);
+    console.log("PASS loan request, approval, funding, repayment, persisted receipt and both roles' final balances");
+
+    await go(childPage, "child", "/");
+    const rules = childPage.locator(".child-account-rules");
+    await rules.locator("summary").click();
+    await rules.locator("dd").first().waitFor();
+    await evidence(childPage, "child-account-rules");
+    await request(parent, "parent", "/users/child-manage", {
+      method: "PUT", token: parentToken, data: { childSn: childId, baseRate: 0, loanLimit: 0, investLimit: 0 },
+    });
+    await childPage.reload();
+    await rules.locator("summary").click();
+    await rules.getByText("연 0%", { exact: true }).waitFor();
+    assert.equal(await rules.getByText("0원", { exact: true }).count(), 2);
+    await evidence(childPage, "child-account-rules-zero");
+    console.log("PASS child account terms, including explicit zero values");
+
+    for (const [page, role, routes] of [[childPage, "child", [
+      ["/allowance/irregular", "용돈 조르기"],
+      ["/allowance/irregular/history", "용돈 요청 내역"],
+      ["/allowance/regular", "정기 용돈 약정"],
+      ["/allowance/history", "계좌 입출금 내역"],
+      ["/loan/main", "빌리기"],
+      ["/loan/history", "빌린 기록"],
+      ["/loan/credit", "신뢰도 산출 방법"],
+    ]], [parentPage, "parent", [
+      ["/allowance", childFixture.name + "의 용돈 관리"],
+      ["/allowance/history", "용돈 내역"],
+      ["/loan/main", childFixture.name + "의 대출 관리"],
+      ["/loan/history", "빌려준 기록"],
+      ["/loan/credit", "신뢰도 산출 방법"],
+    ]]]) {
+      for (const [route, title] of routes) {
+        await go(page, role, route);
+        await page.getByRole("heading", { name: title, exact: true }).waitFor();
+        await evidence(page, role + "-" + route.slice(1).replaceAll("/", "-"));
+      }
+    }
+    console.log("PASS account, allowance and loan route review at both selected widths");
+    assert.deepEqual(pageErrors, []);
+  } catch (error) {
+    if (artifacts) {
+      await Promise.allSettled([evidence(childPage, "child-error"), evidence(parentPage, "parent-error")]);
+      console.error("Last pages", childPage.url(), parentPage.url(), pageErrors);
+    }
+    throw error;
+  } finally {
+    await browser.close();
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,15 @@
+{
+  "name": "isol-e2e",
+  "private": true,
+  "scripts": {
+    "test": "node run.cjs",
+    "test:mission": "node mission-and-shell.cjs",
+    "test:identity": "node identity-flows.cjs",
+    "test:payment": "node payment-flows.cjs",
+    "test:learning-market": "node learning-market-flows.cjs",
+    "test:routes": "node route-visual-scan.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.65.2"
+  }
+}
