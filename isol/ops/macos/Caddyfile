@@ -1,3 +1,20 @@
+{
+	servers {
+		trusted_proxies static 172.29.238.0/28 {$ISOL_PREVIEW_PROXY:192.0.2.1/32}
+		trusted_proxies_strict
+	}
+}
+
+(isol_api_proxy) {
+	reverse_proxy {args[0]} {
+		header_up -Forwarded
+		header_up X-Forwarded-Host {hostport}
+		header_up -X-Forwarded-Port
+		header_up -X-Forwarded-Prefix
+		header_up -X-Forwarded-Ssl
+	}
+}
+
 :80 {
 	encode zstd gzip
 	header {
@@ -14,12 +31,12 @@
 	handle_path /api/child/* {
 		rewrite * /api{uri}
 		header Cache-Control no-store
-		reverse_proxy ledger:8080
+		import isol_api_proxy ledger:8080
 	}
 	handle_path /api/parent/* {
 		rewrite * /api{uri}
 		header Cache-Control no-store
-		reverse_proxy ledger:8081
+		import isol_api_proxy ledger:8081
 	}
 
 	@assets path /child/assets/* /parent/assets/* /child/stock-logos/* /parent/stock-logos/*

@@ -8,6 +8,7 @@ x-java: &java
 
 x-api-environment: &api-environment
   TZ: Asia/Seoul
+  SERVER_FORWARD_HEADERS_STRATEGY: framework
   JAVA_TOOL_OPTIONS: -Xms128m -Xmx384m -XX:ActiveProcessorCount=2
   JWT_SECRET_KEY: ${JWT_SECRET_KEY:?missing JWT_SECRET_KEY}
   EXTERNAL_DB_URL: jdbc:mysql://mysql:3306/isol_external
@@ -147,6 +148,9 @@ services:
     depends_on: [child, parent]
     ports:
       - 127.0.0.1:${ISOL_WEB_PORT:-41800}:80
+    environment:
+      ISOL_PREVIEW_PROXY: ${ISOL_PREVIEW_PROXY:-192.0.2.1/32}
+    networks: [default, tunnel_ingress]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./public:/srv:ro
@@ -156,6 +160,7 @@ services:
     restart: unless-stopped
     profiles: [public]
     depends_on: [web]
+    networks: [tunnel_ingress]
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     command: [tunnel, --no-autoupdate, run]
@@ -163,3 +168,9 @@ services:
 volumes:
   mysql:
   mongo:
+
+networks:
+  tunnel_ingress:
+    ipam:
+      config:
+        - subnet: 172.29.238.0/28

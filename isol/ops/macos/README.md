@@ -23,9 +23,20 @@ bash "$HOME/Library/Application Support/iSOL/start.sh"
 
 Cloudflare 계정에서 등록한 도메인을 선택하고 관리형 Tunnel을 생성한다. 공개 호스트 이름의 전달 대상으로 `http://web:80`을 지정한다. Tunnel 토큰을 이 맥북 실행 디렉터리의 `.env`에 저장한 뒤 `start.sh`를 실행하면 Connector가 함께 기동한다. 브라우저와 Cloudflare 사이에서 등록 도메인의 인증서를 사용하고, Tunnel은 맥북에서 외부로 연결한다. [Cloudflare Tunnel 설정](https://developers.cloudflare.com/tunnel/get-started/)
 
+Caddy는 관리형 Tunnel 전용 네트워크에서 전달한 HTTPS 정보를 두 API에 넘긴다. 기존 임시 Tunnel이 기본 Docker 네트워크에서 실행 중이면 `.env`의 `ISOL_PREVIEW_PROXY`에 그 컨테이너 IP를 `/32`로 지정한다. 배포 검증에서는 브라우저와 같은 `Origin` 헤더를 사용해 양쪽의 가입 전화번호 확인 POST도 확인한다.
+
 ```sh
 cd "$HOME/Library/Application Support/iSOL"
 docker --context colima-isol compose --profile public ps
 ```
 
 고정 도메인에서 두 웹과 역할별 API 각각을 요청하고 인증서가 도메인에 대해 유효한지 확인한다. 임시 테스트 터널은 이름이 바뀔 수 있다. 맥북이 꺼지거나 잠들면 로컬 서버도 접속할 수 없다.
+
+```sh
+origin=https://isollearn.example
+for role in child parent; do
+  curl -fsS "$origin/api/$role/auth/useful-phone" \
+    -H "Origin: $origin" -H 'Content-Type: application/json' \
+    --data '{"phoneNum":"010-0000-9595"}'
+done
+```
