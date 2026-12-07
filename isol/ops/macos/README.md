@@ -1,10 +1,10 @@
 # 맥북에서 iSOL 운영
 
-Colima의 `isol` 프로필에서 MySQL, MongoDB, `server-ledger`, `server-market`, 자녀·보호자 API, Caddy를 실행한다. MySQL과 MongoDB는 Docker 볼륨에 저장한다. 브라우저 요청은 Caddy의 `/child/`, `/parent/`, `/api/child/`, `/api/parent/`로 들어온다. 호스트가 공개하는 로컬 포트는 `127.0.0.1:41800`이다.
+Colima의 `isol` 프로필에서 MySQL, MongoDB, `server-ledger`, `server-market`, 자녀·보호자 API, Caddy를 실행한다. 미션 전환을 켠 배포는 `server-mission`을 함께 실행한다. MySQL과 MongoDB는 Docker 볼륨에 저장한다. 브라우저 요청은 Caddy의 `/child/`, `/parent/`, `/api/child/`, `/api/parent/`로 들어온다. 호스트가 공개하는 로컬 포트는 `127.0.0.1:41800`이다.
 
 ## 최초 기동
 
-1. Java 17로 프로젝트의 네 서비스 `bootJar`를 빌드한다. 자녀 웹은 `VITE_API_BASE_URL=/api/child VITE_OTHER_APP_URL=/parent/ npm run build -- --base=/child/`, 보호자 웹은 `VITE_API_BASE_URL=/api/parent VITE_OTHER_APP_URL=/child/ npm run build -- --base=/parent/`로 빌드한다.
+1. Java 17로 프로젝트의 다섯 서비스 `bootJar`를 빌드한다. 자녀 웹은 `VITE_API_BASE_URL=/api/child VITE_OTHER_APP_URL=/parent/ npm run build -- --base=/child/`, 보호자 웹은 `VITE_API_BASE_URL=/api/parent VITE_OTHER_APP_URL=/child/ npm run build -- --base=/parent/`로 빌드한다.
 2. `prepare.py`로 로컬 실행 디렉터리를 구성한다. 최초 실행에서 생성한 `.env`의 토큰과 비밀번호는 유지된다. 기본 SQL은 신규 MySQL 볼륨에서 실행한다. 기존 볼륨에 마이그레이션을 적용할 때는 별도로 대사한 뒤 도메인별 SQL을 적용한다.
 
 ```sh
@@ -34,6 +34,28 @@ Caddy는 자녀·보호자 API에 직접 요청을 전달한다. 역할 API는 �
 네트워크를 공유하던 배포에서 처음 전환할 때는 Compose, Caddy 설정, 역할 API와 원장 JAR을 한 세트로 백업한다. 새 설정과 JAR을 실행 경로에 놓고 `docker --context colima-isol compose up -d --no-deps --wait --wait-timeout 40 mysql`로 기존 MySQL 볼륨에 전용 네트워크를 붙인다. 이어서 `docker --context colima-isol compose up -d --no-deps --force-recreate ledger child parent web`으로 서비스 주소를 전환한다. 첫 전환은 MySQL과 역할 API 재기동이 필요하다.
 
 첫 전환을 롤백할 때는 백업한 설정과 JAR을 복원한다. Compose에서 MySQL을 재기동해 준비 상태를 확인하고 원장을 먼저 재생성한 뒤 자녀·보호자 API와 Caddy를 재생성한다. 기존 볼륨을 계속 사용한다.
+
+## 미션과 원장 조회 전환
+
+새 배포에서는 실행 디렉터리의 `.env`에 `ISOL_ACCOUNT_SERVICE_READS_ENABLED=true`와 `ISOL_MISSION_REMOTE_ENABLED=true`를 넣고 실행한다. `start.sh`가 미션 프로필을 함께 켠다.
+
+기존 볼륨을 사용하는 배포는 먼저 설정과 역할 API JAR, 원장 JAR을 보관한다. 새 산출물과 `prepare.py`가 준비한 파일을 배치하고 역할 API의 전환 플래그는 초기에는 끈다. 아래 명령은 실행 디렉터리에서 진행한다.
+
+```sh
+python3 migrate_mission.py
+docker --context colima-isol compose up -d --no-deps --wait mysql mongo
+docker --context colima-isol compose up -d --no-deps ledger
+docker --context colima-isol compose --profile mission up -d --no-deps --wait --wait-timeout 120 mission
+```
+
+원장의 새 조회 경로와 미션 준비 상태를 확인한 뒤 `.env`에서 두 플래그를 모두 켜고 역할 API를 재생성한다. 각 역할 API와 기존 HTTPS 도메인을 확인한 뒤 이전 미션 DB 권한을 회수한다.
+
+```sh
+docker --context colima-isol compose up -d --no-deps --force-recreate child parent
+python3 migrate_mission.py --exclusive
+```
+
+이전 역할 API로 되돌리기 전에 새 미션 등록·승인을 제어하고 미확정 보상을 원장과 대사한다. 대사 뒤 `python3 migrate_mission.py --legacy-writes`로 이전 경로에 필요한 미션 테이블 권한을 복구한다. 미션 서버만 교체할 때는 역할 API와 Caddy를 재시작하지 않고 `docker --context colima-isol compose --profile mission up -d --no-deps --force-recreate --wait mission`을 실행한다.
 
 ## 가입 계좌 복구 마이그레이션
 

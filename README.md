@@ -97,7 +97,9 @@ COMPOSE_PROJECT_NAME=isol-demo bash "$isol_demo_dir/start.sh"
 
 자녀 웹은 `http://localhost:41810/child/`, 보호자 웹은 `http://localhost:41810/parent/`에서 엽니다. 테스트용 DB와 내부 서비스 인증 설정은 준비 스크립트가 생성합니다. 종목 시세·호가를 연결할 때는 메리츠 API 설정이 필요하며, 브라우저 E2E는 별도 Compose 프로젝트의 테스트 시세를 사용할 수 있습니다. 실제 도메인 연결과 기존 볼륨 업그레이드는 운영 가이드를 따릅니다. [운영 가이드](isol/ops/macos/README.md) · [테스트 시세와 E2E](isol/ops/e2e/README.md)
 
-## 검증
+## 배포와 검증
+
+2026년 12월 8일 맥북 운영 환경에 독립 미션, 원장 조회와 가족 송금을 적용했습니다. 양쪽 역할의 HTTPS 페이지와 DB 연결을 확인하고 역할 API의 직접 미션 DB 권한을 회수했습니다. [자녀 웹](https://sinhan-isol.site/child/) · [보호자 웹](https://sinhan-isol.site/parent/)
 
 ```sh
 # isol-backend/isol
