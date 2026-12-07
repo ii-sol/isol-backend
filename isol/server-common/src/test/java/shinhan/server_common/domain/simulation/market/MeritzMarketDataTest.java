@@ -36,10 +36,14 @@ class MeritzMarketDataTest {
 
     @BeforeEach
     void setUp() {
+        setUpMarket(CLOCK);
+    }
+
+    private void setUpMarket(Clock clock) {
         var builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
         market = new MeritzMarketData(new MeritzInstrumentCatalog(""),
-                new MeritzReadClient(builder, "test-key", "test-secret", "020000000001"), CLOCK);
+                new MeritzReadClient(builder, "test-key", "test-secret", "020000000001"), clock);
     }
 
     @Test
@@ -114,6 +118,52 @@ class MeritzMarketDataTest {
         market.requireRegularSession(US);
         assertEquals(HttpStatus.CONFLICT,
                 assertThrows(ResponseStatusException.class, () -> market.requireRegularSession("KR:KRX:005930")).getStatusCode());
+        server.verify();
+    }
+
+    @Test
+    void datesDomesticMinuteCandlesAfterHoursAndStopsAtAnOlderSession() {
+        setUpMarket(Clock.fixed(Instant.parse("2026-12-07T12:00:00Z"), ZoneOffset.UTC));
+        token();
+        read("/market/v1/candles/minutes", Map.of("iscd", "005930", "hour_cls_code", "60"), """
+                {"rsp_cd":"0000","data":[
+                  {"cntg_hour":"193000","oprc":"70200","hprc":"70500","lprc":"70100","prpr":"70400"},
+                  {"cntg_hour":"192900","oprc":"70100","hprc":"70500","lprc":"70000","prpr":"70200"},
+                  {"cntg_hour":"200000","oprc":"69900","hprc":"70000","lprc":"69000","prpr":"69200"},
+                  {"cntg_hour":"192800","oprc":"69900","hprc":"70000","lprc":"69000","prpr":"69200"}
+                ]}
+                """);
+        read("/market/v1/candles/days", Map.of("mrkt_div_code", "TJ", "iscd", "005930"), """
+                {"rsp_cd":"0000","data":[{"date":"20261207"},{"date":"20261204"}]}
+                """);
+
+        var candles = market.candles("KR:KRX:005930", "1m");
+        assertEquals(2, candles.items().size());
+        assertEquals(Instant.parse("2026-12-07T10:30:00Z"), candles.items().get(1).startsAt());
+        assertEquals(LocalDate.parse("2026-12-07"), candles.items().get(1).tradingDate());
+        assertFalse(candles.delayed());
+        server.verify();
+    }
+
+    @Test
+    void loadsDailyContinuationAndDeduplicatesTheBoundary() {
+        token();
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "SPY"), """
+                {"rsp_cd":"0000","tr_cont":"1","tr_cont_key":"next-page","data":[
+                  {"date":"20261207","oprc":"100","hprc":"105","lprc":"99","prpr":"104"}
+                ]}
+                """);
+        read("/market/v1/overseas/candles/days", Map.of("iscd", "SPY", "tr_cont", "1", "tr_cont_key", "next-page"), """
+                {"rsp_cd":"0000","tr_cont":"0","data":[
+                  {"date":"20261207","oprc":"100","hprc":"105","lprc":"99","prpr":"103"},
+                  {"date":"20261204","oprc":"100","hprc":"105","lprc":"99","prpr":"102"}
+                ]}
+                """);
+
+        var candles = market.candles(US, "1d").items();
+        assertEquals(2, candles.size());
+        assertEquals(LocalDate.parse("2026-12-04"), candles.get(0).tradingDate());
+        assertEquals("104", candles.get(1).close());
         server.verify();
     }
 

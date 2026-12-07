@@ -71,6 +71,10 @@ final class MeritzReadClient {
     }
 
     JsonNode read(Endpoint endpoint, Map<String, String> params) {
+        return page(endpoint, params).data();
+    }
+
+    Page page(Endpoint endpoint, Map<String, String> params) {
         try {
             return get(endpoint, params, token());
         } catch (TokenExpired expired) {
@@ -84,7 +88,7 @@ final class MeritzReadClient {
         }
     }
 
-    private JsonNode get(Endpoint endpoint, Map<String, String> params, String token) {
+    private Page get(Endpoint endpoint, Map<String, String> params, String token) {
         try {
             return http.get().uri(uri -> {
                         uri.path(endpoint.path);
@@ -116,7 +120,9 @@ final class MeritzReadClient {
                             throw unavailable("메리츠 조회 요청이 많습니다. 잠시 후 다시 시도해주세요.");
                         }
                         if ("5820".equals(code) || (response.getStatusCode().is2xxSuccessful() && SUCCESS_CODES.contains(code))) {
-                            return body.path("data");
+                            String nextKey = body.path("tr_cont_key").asText("").strip();
+                            boolean more = "1".equals(body.path("tr_cont").asText()) && nextKey.length() <= 512;
+                            return new Page(body.path("data"), more ? nextKey : "");
                         }
                         throw unavailable("메리츠에서 시세를 제공하지 못했습니다.");
                     });
@@ -167,6 +173,7 @@ final class MeritzReadClient {
     }
 
     private record AccessToken(String value, Instant expiresAt) {}
+    record Page(JsonNode data, String nextKey) {}
 
     private static final class TokenExpired extends RuntimeException {
         private final String token;

@@ -13,6 +13,8 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -31,6 +33,7 @@ public class MeritzMarketData implements MarketData {
     private static final DateTimeFormatter DAY = DateTimeFormatter.BASIC_ISO_DATE;
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss");
     private static final String SOURCE = "MERITZ_REST";
+    private static final int MAX_DAILY_PAGES = 5;
     private final MeritzInstrumentCatalog catalog;
     private final Clock clock;
     private final ConcurrentLruCache<Request, Snapshot> cache;
@@ -44,7 +47,7 @@ public class MeritzMarketData implements MarketData {
         this.catalog = catalog;
         this.clock = clock;
         this.cache = new ConcurrentLruCache<>(256,
-                request -> new Snapshot(client.read(request.endpoint(), request.params()), clock.instant()));
+                request -> new Snapshot(client.page(request.endpoint(), request.params()), clock.instant()));
     }
 
     public record Instrument(String id, String market, String venue, String symbol, String name,
@@ -142,35 +145,109 @@ public class MeritzMarketData implements MarketData {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "차트 간격은 1d 또는 1m을 사용해주세요.");
         }
         boolean minute = interval.equals("1m");
-        Endpoint endpoint;
-        Map<String, String> parameters = new java.util.HashMap<>(params(instrument));
-        if (minute) {
-            endpoint = domestic(instrument) ? Endpoint.KR_MINUTES : Endpoint.US_MINUTES;
-            parameters.put("hour_cls_code", "60");
-        } else {
-            endpoint = domestic(instrument) ? Endpoint.KR_DAILY : Endpoint.US_DAILY;
-            parameters.put("mod_stpr_cls_code", "0");
-            if (domestic(instrument)) {
-                parameters.put("mrkt_div_code", "TJ");
-                parameters.put("exch_use_yn", "Y");
-            }
+        if (!minute) {
+            return dailyCandles(instrument);
         }
-        Snapshot result = read(endpoint, Map.copyOf(parameters), minute ? 12 : 60);
+        var parameters = new HashMap<>(params(instrument));
+        parameters.put("hour_cls_code", "60");
+        Snapshot result = read(domestic(instrument) ? Endpoint.KR_MINUTES : Endpoint.US_MINUTES,
+                Map.copyOf(parameters), 12);
         NavigableMap<Instant, Candle> byTime = new TreeMap<>();
-        LocalDate currentDomesticDate = null;
-        if (minute && domestic(instrument) && missingDates(result.data())
-                && regularKrxHours(result.receivedAt()) && !orderBook(id).delayed()) {
-            currentDomesticDate = result.receivedAt().atZone(SEOUL).toLocalDate();
-        }
+        LocalDate today = result.receivedAt().atZone(SEOUL).toLocalDate();
+        LocalDate inferredDay = domestic(instrument) && missingDates(result.data())
+                ? domesticMinuteDate(instrument, today) : null;
+        boolean delayed = explicitDelay(first(result.data())) || (inferredDay != null && inferredDay.isBefore(today));
+        Instant previousInferredTime = null;
         if (result.data().isArray()) {
             for (JsonNode row : result.data()) {
-                Candle value = candle(row, instrument, minute, currentDomesticDate);
-                if (value != null && !value.startsAt().isAfter(result.receivedAt())) {
-                    byTime.put(value.startsAt(), value);
+                boolean undated = domestic(instrument) && candleDate(row) == null;
+                Candle value = candle(row, instrument, minute, inferredDay);
+                if (value == null || value.startsAt().isAfter(result.receivedAt())) {
+                    continue;
                 }
+                if (undated) {
+                    // Meritz sends newest first. A jump forward in clock time indicates an older session.
+                    if (previousInferredTime != null && value.startsAt().isAfter(previousInferredTime)) {
+                        inferredDay = null;
+                        continue;
+                    }
+                    previousInferredTime = value.startsAt();
+                }
+                byTime.putIfAbsent(value.startsAt(), value);
             }
         }
-        return new Candles(List.copyOf(byTime.values()), SOURCE, explicitDelay(first(result.data())));
+        return new Candles(List.copyOf(byTime.values()), SOURCE, delayed);
+    }
+
+    private Candles dailyCandles(Instrument instrument) {
+        Endpoint endpoint = dailyEndpoint(instrument);
+        Map<String, String> parameters = dailyParams(instrument);
+        Snapshot result = read(endpoint, parameters, 60);
+        NavigableMap<Instant, Candle> byTime = new TreeMap<>();
+        var visited = new HashSet<String>();
+        boolean delayed = explicitDelay(first(result.data()));
+        for (int page = 1; page <= MAX_DAILY_PAGES && result.data().isArray(); page++) {
+            for (JsonNode row : result.data()) {
+                Candle value = candle(row, instrument, false, null);
+                if (value != null && !value.startsAt().isAfter(result.receivedAt())) {
+                    byTime.putIfAbsent(value.startsAt(), value);
+                }
+            }
+            String next = result.page().nextKey();
+            if (page == MAX_DAILY_PAGES || result.data().isEmpty() || next.isEmpty() || !visited.add(next)) {
+                break;
+            }
+            var continuation = new HashMap<>(parameters);
+            continuation.put("tr_cont", "1");
+            continuation.put("tr_cont_key", next);
+            try {
+                result = read(endpoint, Map.copyOf(continuation), 60);
+            } catch (ResponseStatusException unavailable) {
+                if (unavailable.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE || byTime.isEmpty()) {
+                    throw unavailable;
+                }
+                break;
+            }
+        }
+        return new Candles(List.copyOf(byTime.values()), SOURCE, delayed);
+    }
+
+    private LocalDate domesticMinuteDate(Instrument instrument, LocalDate today) {
+        try {
+            JsonNode daily = read(dailyEndpoint(instrument), dailyParams(instrument), 60).data();
+            LocalDate latest = null;
+            for (JsonNode row : daily) {
+                LocalDate date = candleDate(row);
+                if (date != null && !date.isAfter(today) && (latest == null || date.isAfter(latest))) {
+                    latest = date;
+                }
+            }
+            if (today.equals(latest)) {
+                return today;
+            }
+            JsonNode marketDay = first(read(Endpoint.KR_MARKET_DAY, Map.of(), 30).data());
+            LocalDate tradingDay = parseDate(text(marketDay, "tday_bsdy"));
+            return tradingDay != null && tradingDay.equals(latest) ? latest : null;
+        } catch (ResponseStatusException unavailable) {
+            if (unavailable.getStatusCode() != HttpStatus.SERVICE_UNAVAILABLE) {
+                throw unavailable;
+            }
+            return null;
+        }
+    }
+
+    private static Endpoint dailyEndpoint(Instrument instrument) {
+        return domestic(instrument) ? Endpoint.KR_DAILY : Endpoint.US_DAILY;
+    }
+
+    private static Map<String, String> dailyParams(Instrument instrument) {
+        var parameters = new HashMap<>(params(instrument));
+        parameters.put("mod_stpr_cls_code", "0");
+        if (domestic(instrument)) {
+            parameters.put("mrkt_div_code", "TJ");
+            parameters.put("exch_use_yn", "Y");
+        }
+        return Map.copyOf(parameters);
     }
 
     @Override
@@ -250,18 +327,11 @@ public class MeritzMarketData implements MarketData {
 
     private static boolean missingDates(JsonNode rows) {
         for (JsonNode row : rows) {
-            if (text(row, "date", "bsop_date", "stck_bsop_date").isEmpty()) {
+            if (candleDate(row) == null) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static boolean regularKrxHours(Instant time) {
-        var local = time.atZone(SEOUL);
-        return local.getDayOfWeek().getValue() <= 5
-                && !local.toLocalTime().isBefore(LocalTime.of(9, 0))
-                && local.toLocalTime().isBefore(LocalTime.of(15, 30));
     }
 
     private static List<Level> levels(JsonNode row, String prefix, String alternateQuantity, boolean descending) {
@@ -289,7 +359,7 @@ public class MeritzMarketData implements MarketData {
     private static Candle candle(JsonNode row, Instrument instrument, boolean minute, LocalDate currentDomesticDate) {
         ZoneId zone = domestic(instrument) ? SEOUL : NEW_YORK;
         Instant time;
-        LocalDate date = parseDate(text(row, "date", "bsop_date", "stck_bsop_date"));
+        LocalDate date = candleDate(row);
         try {
             if (minute) {
                 String koreanDay = text(row, "korea_date");
@@ -330,6 +400,10 @@ public class MeritzMarketData implements MarketData {
                 close.toPlainString(), volume == null || volume.signum() < 0 ? null : volume.toPlainString());
     }
 
+    private static LocalDate candleDate(JsonNode row) {
+        return parseDate(text(row, "date", "bsop_date", "stck_bsop_date"));
+    }
+
     private static LocalDate parseDate(String value) {
         try {
             return LocalDate.parse(value.replace("-", ""), DAY);
@@ -363,6 +437,10 @@ public class MeritzMarketData implements MarketData {
         return value != null && value.signum() > 0 ? value : null;
     }
 
-    private record Snapshot(JsonNode data, Instant receivedAt) {}
+    private record Snapshot(MeritzReadClient.Page page, Instant receivedAt) {
+        JsonNode data() {
+            return page.data();
+        }
+    }
     private record Request(Endpoint endpoint, Map<String, String> params, long slot) {}
 }
