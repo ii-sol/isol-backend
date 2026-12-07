@@ -54,7 +54,7 @@ public class AccountService {
                             String senderName = access.historyName(senderAccount.getUserSerialNumber());
                             String recieverName = access.historyName(recieverAccount.getUserSerialNumber());
 
-                            return AccountHistoryFindAllResponse.of(history, senderName, recieverName);
+                            return AccountHistoryFindAllResponse.of(history, senderName, recieverName, findAccount.getAccountNum());
                         }
                 ).toList();
         return findAccountHistories;

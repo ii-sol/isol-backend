@@ -13,6 +13,8 @@ import java.time.LocalDateTime;
 @NoArgsConstructor
 @AllArgsConstructor
 public class AccountHistoryFindAllResponse {
+    private int id;
+    private Direction direction;
     private String senderName;
     private String recieverName;
     private int amount;
@@ -21,8 +23,11 @@ public class AccountHistoryFindAllResponse {
     private int receiverBalance; // 받은 사람 계좌 잔고
     private LocalDateTime createDate;
 
-    public static AccountHistoryFindAllResponse of(AccountHistory accountHistory, String senderName, String recieverName ){
+    public static AccountHistoryFindAllResponse of(AccountHistory accountHistory, String senderName,
+            String recieverName, String accountNum) {
         return AccountHistoryFindAllResponse.builder()
+                .id(accountHistory.getId())
+                .direction(accountNum.equals(accountHistory.getSenderAccountNum()) ? Direction.DEBIT : Direction.CREDIT)
                 .senderName(senderName)
                 .recieverName(recieverName)
                 .amount(accountHistory.getAmount())
@@ -32,4 +37,6 @@ public class AccountHistoryFindAllResponse {
                 .createDate(accountHistory.getCreateDate())
                 .build();
     }
+
+    public enum Direction { DEBIT, CREDIT }
 }
