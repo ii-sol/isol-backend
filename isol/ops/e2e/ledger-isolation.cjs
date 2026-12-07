@@ -1,86 +1,11 @@
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const { randomInt, randomUUID } = require("node:crypto");
-const { setTimeout: wait } = require("node:timers/promises");
+const { randomUUID } = require("node:crypto");
+const {
+  assertDisposable, enroll, instance, linkedFamily, monthQuery, networks, request, service, signIn, waitUntilReady,
+} = require("./isolation-support.cjs");
 
-const origin = new URL(process.env.ISOL_E2E_BASE_URL ?? "http://127.0.0.1:41810");
-const runtime = process.env.ISOL_E2E_RUNTIME;
-const project = process.env.ISOL_E2E_PROJECT ?? "isol-e2e-money";
 const checkMarket = process.env.ISOL_E2E_CHECK_MARKET === "1";
-const context = process.env.ISOL_E2E_DOCKER_CONTEXT ?? "colima-isol";
-const compose = ["--context", context, "compose", "-p", project];
-for (const file of (process.env.ISOL_E2E_COMPOSE_FILES ?? "compose.yaml").split(",")) {
-  compose.push("-f", file);
-}
-
-assert.equal(process.env.ISOL_E2E_ISOLATED, "1", "Run against a disposable deployment.");
-assert.equal(origin.protocol, "http:");
-assert.equal(origin.hostname, "127.0.0.1");
-assert.ok(origin.port && origin.port !== "41800");
-assert.match(project, /^isol-e2e-[a-z0-9-]+$/);
-assert.ok(runtime, "Set ISOL_E2E_RUNTIME to the disposable deployment directory.");
-
-function docker(args) {
-  return execFileSync("docker", args, {
-    cwd: runtime, encoding: "utf8", timeout: 45_000, env: { ...process.env, ISOL_WEB_PORT: origin.port },
-  }).trim();
-}
-
-function service(...args) {
-  return docker([...compose, ...args]);
-}
-
-function instance(role) {
-  const id = service("ps", "--quiet", role);
-  assert.ok(id, `${role} container must be running`);
-  return docker(["--context", context, "inspect", "--format", "{{.Id}} {{.State.StartedAt}}", id]);
-}
-
-function networks(role) {
-  return Object.keys(JSON.parse(docker(["--context", context, "inspect", "--format",
-    "{{json .NetworkSettings.Networks}}", service("ps", "--quiet", role)])));
-}
-
-async function request(role, path, { data, token, key, status = 200 } = {}) {
-  const response = await fetch(new URL(`/api/${role}${path}`, origin), {
-    method: data ? "POST" : "GET",
-    headers: {
-      ...(data && { "Content-Type": "application/json" }),
-      ...(token && { Authorization: token }),
-      ...(key && { "Idempotency-Key": key }),
-    },
-    body: data ? JSON.stringify(data) : undefined,
-    signal: AbortSignal.timeout(7000),
-  });
-  assert.equal(response.status, status, `${role} ${path}`);
-  const result = await response.json();
-  assert.equal(result.success, status < 400);
-  return { account: result.response, token: response.headers.get("authorization") };
-}
-
-function signIn(role, credentials) {
-  return request(role, "/auth/login", { data: credentials });
-}
-
-async function waitUntilReady(check) {
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      await check();
-      return;
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
-      await wait(600);
-    }
-  }
-}
-
-async function enroll(role, name, status = 200) {
-  const credentials = { phoneNum: `010-0083-${String(randomInt(10_000)).padStart(4, "0")}`, accountInfo: "618967" };
-  const signup = await request(role, "/auth/join", { data: { ...credentials, name, birthDate: "2012-02-29", profileId: 1 }, status });
-  if (status === 202) assert.match(signup.account, /로그인/);
-  return credentials;
-}
+const checkLedgerReads = process.env.ISOL_E2E_CHECK_LEDGER_READS === "1";
 
 function checkLedgerTls() {
   const path = "/internal/account/v1/accounts";
@@ -95,17 +20,17 @@ function checkLedgerTls() {
 
   const ledgerNetworks = networks("ledger");
   assert.equal(networks("web").some((network) => ledgerNetworks.includes(network)), false);
+  if (checkLedgerReads) {
+    const balanceStatus = service("exec", "-T", "child", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+      "--max-time", "4", "--cacert", ca, "https://ledger:8083/internal/account/v1/balances?owner=10000&status=1");
+    assert.equal(balanceStatus, "401");
+  }
 }
 
 async function main() {
-  assert.equal(service("port", "web", "80"), `127.0.0.1:${origin.port}`);
+  assertDisposable();
   checkLedgerTls();
-  const child = await enroll("child", "원장자녀");
-  const parent = await enroll("parent", "원장보호자");
-  const childLogin = await signIn("child", child);
-  await request("child", "/users", { token: childLogin.token, data: { phoneNum: parent.phoneNum, parentsAlias: "보호자" } });
-  const parentLogin = await signIn("parent", parent);
-  assert.ok(childLogin.token && parentLogin.token);
+  const { child, parent, childLogin, parentLogin } = await linkedFamily("원장자녀", "원장보호자");
   const childAccount = await request("child", "/account/1", { token: childLogin.token });
   assert.equal(childAccount.account.balance, 0);
   assert.equal((await request("parent", "/account/3", { token: parentLogin.token })).account.balance, 5_000_000);
@@ -114,6 +39,17 @@ async function main() {
   const oldLedger = instance("ledger");
   const transfer = { token: parentLogin.token, key: randomUUID(),
     data: { receiverAccountNum: childAccount.account.accountNum, sendStatus: 3, amountWon: 4242 } };
+  const historyPath = `/account/history?${monthQuery()}&status=3`;
+  const seedAmount = checkLedgerReads ? 137 : 0;
+  let priorReceipt;
+  if (checkLedgerReads) {
+    priorReceipt = (await request("parent", "/v2/transfers", {
+      ...transfer, data: { ...transfer.data, amountWon: seedAmount }, key: randomUUID(), status: 201,
+    })).account;
+    assert.equal(priorReceipt.amountWon, seedAmount);
+    assert.equal((await request("parent", `/v2/transfers/${priorReceipt.id}`, { token: parentLogin.token })).account.id, priorReceipt.id);
+    await request("child", `/v2/transfers/${priorReceipt.id}`, { token: childLogin.token, status: 404 });
+  }
   let pendingChild;
   let pendingGuardian;
 
@@ -126,8 +62,21 @@ async function main() {
       request("parent", "/v2/transfers", { ...transfer, status: 503 }),
       ...(checkMarket ? [request("child", "/v2/market/instruments?limit=1", { token: childOffline.token })] : []),
     ]);
-    assert.equal((await request("child", "/account/1", { token: childOffline.token })).account.balance, 0);
-    assert.equal((await request("parent", "/account/3", { token: parentOffline.token })).account.balance, 5_000_000);
+    if (checkLedgerReads) {
+      const childUnavailable = { token: childOffline.token, status: 503 };
+      const parentUnavailable = { token: parentOffline.token, status: 503 };
+      await Promise.all([
+        request("child", "/account/1", childUnavailable),
+        request("parent", "/account/3", parentUnavailable),
+        request("parent", historyPath, parentUnavailable),
+        request("parent", `/account/find/${childLogin.account.sn}`, parentUnavailable),
+        request("parent", `/account/find/history?csn=${childLogin.account.sn}&${monthQuery()}&status=1`, parentUnavailable),
+        request("parent", `/v2/transfers/${priorReceipt.id}`, parentUnavailable),
+      ]);
+    } else {
+      assert.equal((await request("child", "/account/1", { token: childOffline.token })).account.balance, 0);
+      assert.equal((await request("parent", "/account/3", { token: parentOffline.token })).account.balance, 5_000_000);
+    }
     assert.equal(childOffline.account.accountSetup, undefined);
     assert.equal(parentOffline.account.accountSetup, undefined);
     [pendingChild, pendingGuardian] = await Promise.all([
@@ -152,8 +101,17 @@ async function main() {
   assert.deepEqual(replay.account, confirmed.account);
   assert.deepEqual(saved.account, confirmed.account);
   assert.equal(confirmed.account.amountWon, 4242);
-  assert.equal((await request("child", "/account/1", { token: childLogin.token })).account.balance, 4242);
-  assert.equal((await request("parent", "/account/3", { token: parentLogin.token })).account.balance, 4_995_758);
+  const childBalance = seedAmount + 4242;
+  const parentBalance = 5_000_000 - childBalance;
+  assert.equal((await request("child", "/account/1", { token: childLogin.token })).account.balance, childBalance);
+  assert.equal((await request("parent", "/account/3", { token: parentLogin.token })).account.balance, parentBalance);
+  if (checkLedgerReads) {
+    const restoredHistory = await request("parent", historyPath, { token: parentLogin.token });
+    const restoredReceipt = await request("parent", `/v2/transfers/${priorReceipt.id}`, { token: parentLogin.token });
+    assert.deepEqual(restoredReceipt.account, priorReceipt);
+    assert.equal(restoredHistory.account.filter((row) => row.amount === seedAmount && row.direction === "DEBIT").length, 1);
+    console.log("PASS ledger read outage was scoped to accounts and prior history and receipts recovered");
+  }
   assert.notEqual(instance("ledger"), oldLedger);
   assert.deepEqual(roles.map(instance), instances);
   console.log("PASS independent ledger replacement, authenticated TLS, and one receipt for the retried transfer");
@@ -168,8 +126,7 @@ async function main() {
   assert.equal((await request("parent", "/account/3", { token: parentRestored.token })).account.balance, 5_000_000);
   const childBalances = await Promise.all([1, 2].map((type) => request("child", `/account/${type}`, { token: childRestored.token })));
   assert.deepEqual(childBalances.map(({ account }) => account.balance), [0, 0]);
-  const [year, month] = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Seoul" }).split("-");
-  const history = await request("parent", `/account/history?year=${year}&month=${month}&status=3`, { token: parentRestored.token });
+  const history = await request("parent", historyPath, { token: parentRestored.token });
   assert.deepEqual(history.account.filter((row) => row.messageCode === 7).map((row) => row.amount), [5_000_000]);
   console.log("PASS login recovered all deferred accounts and applied exactly one welcome credit after a concurrent retry");
 
@@ -187,7 +144,7 @@ async function main() {
         request("parent", `/missions/${childLogin.account.sn}/pending`, { token: parentOffline.token }),
         request("parent", `/v2/transfers/${confirmed.account.id}`, { token: parentOffline.token }),
       ]);
-      assert.equal((await request("child", "/account/1", { token: childOffline.token })).account.balance, 4242);
+      assert.equal((await request("child", "/account/1", { token: childOffline.token })).account.balance, childBalance);
     } finally {
       service("up", "-d", "--no-deps", "market");
     }

@@ -156,11 +156,36 @@ async function balance(context, role, token) {
   return (await request(context, role, role === "child" ? "/account/1" : "/account/3", { token })).value;
 }
 
-async function transfer(browserPage, childToParent, receiverAccountNum, value) {
+async function transfer(browserPage, childToParent, receiver, value) {
   const role = childToParent ? "child" : "parent";
-  await go(browserPage, role, "/account/select");
-  await browserPage.getByLabel("받는 계좌번호", { exact: true }).fill(receiverAccountNum);
+  const picker = () => Promise.all([
+    browserPage.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/v2/family-transfer-recipients")),
+    go(browserPage, role, "/account/select"),
+  ]).then(([response]) => response);
+  const listed = await picker();
+  assert.equal(listed.status(), 200);
+  assert.equal(new URL(listed.url()).searchParams.get("sendStatus"), childToParent ? "1" : "3");
+  const { response: recipients } = await listed.json();
+  assert.equal(recipients.length, 1);
+  const [recipient] = recipients;
+  assert.equal(recipient.recipientId, String(receiver.id));
+  assert.equal(recipient.receiverName, receiver.name);
+  assert.match(recipient.maskedAccountNum, /^\d{1,3}-(?:[•*]+-?)+\d{2}$/u);
+  assert.ok(!JSON.stringify(recipients).includes(receiver.number));
+
+  const family = browserPage.getByRole("region", { name: "연결된 가족", exact: true });
+  const card = family.getByRole("button", { name: `${receiver.name} ${recipient.maskedAccountNum}`, exact: true });
+  await card.waitFor();
+  await evidence(browserPage, role + "-transfer-family-picker");
+  const manual = browserPage.getByLabel("받는 계좌번호", { exact: true });
+  assert.equal(await manual.isVisible(), false);
+  await button(browserPage, "계좌번호로 보내기").click();
+  await manual.fill(receiver.number);
   await button(browserPage, childToParent ? "받는 계좌 확인" : "다음").click();
+  await browserPage.getByLabel("보낼 금액 (원)", { exact: true }).waitFor();
+  await picker();
+  await card.click();
+
   const field = browserPage.getByLabel("보낼 금액 (원)", { exact: true });
   await field.pressSequentially(String(value));
   assert.equal(await field.inputValue(), value.toLocaleString("en-US"));
@@ -174,11 +199,13 @@ async function transfer(browserPage, childToParent, receiverAccountNum, value) {
   const receipt = (await submitted.json()).response;
   assert.equal(submitted.status(), 201);
   assert.equal(receipt.amountWon, value);
+  const body = submitted.request().postDataJSON();
+  assert.deepEqual(body, { familyRecipientId: String(receiver.id), sendStatus: childToParent ? 1 : 3, amountWon: value });
   await browserPage.getByText(amount(value), { exact: true }).waitFor();
   await browserPage.reload();
   await browserPage.getByText(amount(value), { exact: true }).waitFor();
   await evidence(browserPage, role + "-transfer-receipt");
-  return { receipt, key: submitted.request().headers()["idempotency-key"], body: submitted.request().postDataJSON() };
+  return { receipt, key: submitted.request().headers()["idempotency-key"], body };
 }
 
 async function createAllowance(page, parentId, value, message) {
@@ -428,7 +455,7 @@ async function main() {
     console.log("PASS both roles restored the same archived proposal and guardian reply after reload");
     if (process.env.ISOL_E2E_ARCHIVE_ONLY === "1") return;
 
-    const transferResult = await transfer(childPage, true, parentAccount.accountNum, 2000);
+    const transferResult = await transfer(childPage, true, { id: parentId, name: "검증보호자", number: parentAccount.accountNum }, 2000);
     const replay = await request(child, "child", "/v2/transfers", {
       method: "POST", token: childToken, headers: { "Idempotency-Key": transferResult.key }, data: transferResult.body, status: 201,
     });
@@ -436,7 +463,7 @@ async function main() {
     await request(parent, "parent", `/v2/transfers/${replay.value.id}`, { token: parentToken, status: 404 });
     assert.equal((await balance(child, "child", childToken)).balance, 48000);
     assert.equal((await balance(parent, "parent", parentToken)).balance, 102000);
-    await transfer(parentPage, false, childAccount.accountNum, 1300);
+    await transfer(parentPage, false, { id: childId, name: childFixture.name, number: childAccount.accountNum }, 1300);
     assert.equal((await balance(child, "child", childToken)).balance, 49300);
     assert.equal((await balance(parent, "parent", parentToken)).balance, 100700);
     for (const [page, role, outgoing, incoming] of [[childPage, "child", 2000, 1300], [parentPage, "parent", 1300, 2000]]) {
@@ -447,7 +474,8 @@ async function main() {
       await page.getByText("+" + amount(incoming), { exact: true }).waitFor();
       await evidence(page, role + "-account-history");
     }
-    console.log("PASS child and guardian transfers, home ledger credit/debit, persistent receipts, balance and repeated key");
+    console.log("PASS both family transfer pickers and manual lookups, masked recipients, receipts, history, balances and idempotency");
+    if (process.env.ISOL_E2E_TRANSFERS_ONLY === "1") return;
 
     const acceptedId = await createAllowance(childPage, parentId, 3300, "검증 용돈 지급");
     await go(parentPage, "parent", "/notification");

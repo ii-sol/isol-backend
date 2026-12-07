@@ -8,7 +8,10 @@
     "test:payment": "node payment-flows.cjs",
     "test:learning-market": "node learning-market-flows.cjs",
     "test:routes": "node route-visual-scan.cjs",
-    "test:ledger": "node ledger-isolation.cjs"
+    "test:ledger": "node ledger-isolation.cjs",
+    "test:mission-isolation": "node mission-isolation.cjs",
+    "test:msa-compatibility": "node msa-compatibility.cjs",
+    "test:family-transfer-ui": "node family-transfer-ui.cjs"
   },
   "devDependencies": {
     "playwright": "1.65.2"

@@ -11,6 +11,7 @@ if (process.env.ISOL_E2E_ISOLATED !== '1' || !['127.0.0.1', 'localhost', '[::1]'
 const origin = base.origin;
 const secret = '120764';
 const screens = process.env.ISOL_E2E_SCREENSHOTS;
+const expectReward = process.env.ISOL_E2E_EXPECT_MISSION_REWARD === '1';
 const buttons = (page, name) => page.getByRole('button', { name, exact: true });
 
 async function api(request, role, path, { bearer, ...options } = {}) {
@@ -195,7 +196,28 @@ async function verify(engine, browserType, width) {
       parentPage.waitForResponse((r) => r.url().endsWith('/api/parent/missions') && r.request().method() === 'PUT'),
       buttons(parentPage.getByRole('group', { name: '미션 처리 확인' }), '확인').click(),
     ]);
-    const completedMission = (await reviewed.json()).response;
+    const approval = (await reviewed.json()).response;
+    let completedMission = approval;
+    if (expectReward) {
+      assert.equal(approval?.status, 6);
+      assert.equal(approval.rewardStatus, 'PENDING');
+    }
+    if (approval?.rewardStatus === 'PENDING') {
+      await parentPage.bringToFront();
+      await parentPage.getByText('보상 지급 완료', { exact: true }).waitFor({ timeout: 25_000 });
+      await save(parentPage, 'parent', 'mission-reward-paid', width, engine);
+      completedMission = (await api(context.request, 'parent', '/missions/' + outgoing.id, { bearer: guardian.token })).data;
+      assert.equal(completedMission.rewardStatus, 'PAID');
+      assert.ok(completedMission.rewardReceiptId);
+      await parentPage.getByRole('link', { name: '입출금 내역', exact: true }).click();
+      await childPage.goto(origin + '/child/');
+      await childPage.getByRole('link', { name: '계좌 입출금 내역', exact: true }).click();
+      for (const [page, role, direction] of [[childPage, 'child', '+'], [parentPage, 'parent', '−']]) {
+        await page.getByText('미션 보상', { exact: true }).waitFor();
+        await page.getByText(direction + '50,000원', { exact: true }).waitFor();
+        await save(page, role, 'mission-reward-history', width, engine);
+      }
+    }
     assert.equal(completedMission?.status, 4);
     assert.ok(completedMission.completeDate);
 
@@ -268,7 +290,7 @@ async function verify(engine, browserType, width) {
     await routeShell(childPage, 'child', width, engine);
     await routeShell(parentPage, 'parent', width, engine);
     assert.deepEqual(errors, []);
-    console.log(engine + ' ' + width + 'px: guardian home delivery, mission review from inbox, sent and past records, amount formatting, lazy skeleton, favicon and route title passed');
+    console.log(engine + ' ' + width + 'px: guardian home delivery, mission review and reward, sent and past records, amount formatting, lazy skeleton, favicon and route title passed');
   } finally {
     await browser.close();
   }
