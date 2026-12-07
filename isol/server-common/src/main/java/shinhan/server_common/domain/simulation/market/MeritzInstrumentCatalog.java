@@ -4,6 +4,7 @@ import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,6 +15,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -25,8 +29,23 @@ final class MeritzInstrumentCatalog {
     private static final Charset MASTER_ENCODING = Charset.forName("MS949");
     private static final Set<String> US_VENUES = Set.of("OQ", "NY", "AX");
     private final Map<String, Entry> instruments;
+    private final Supplier<Map<String, BigDecimal>> marketCaps;
 
-    MeritzInstrumentCatalog(@Value("${ISOL_MERITZ_MASTER_DIR:}") String masterDirectory) {
+    @Autowired
+    MeritzInstrumentCatalog(@Value("${ISOL_MERITZ_MASTER_DIR:}") String masterDirectory,
+            ObjectProvider<MarketCapitalization> capitalization) {
+        this(masterDirectory, () -> {
+            var feed = capitalization.getIfAvailable();
+            return feed == null ? Map.of() : feed.published();
+        });
+    }
+
+    MeritzInstrumentCatalog(String masterDirectory) {
+        this(masterDirectory, Map::of);
+    }
+
+    MeritzInstrumentCatalog(String masterDirectory, Supplier<Map<String, BigDecimal>> marketCaps) {
+        this.marketCaps = marketCaps;
         Map<String, Entry> entries = new LinkedHashMap<>();
         if (masterDirectory.isBlank()) {
             seed(entries);
@@ -63,14 +82,23 @@ final class MeritzInstrumentCatalog {
                 || offset < 0 || limit < 1 || limit > 100 || term.length() > 80) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "종목 검색 조건을 확인해주세요.");
         }
-        var matches = instruments.values().stream()
+        Map<String, BigDecimal> caps = marketCaps.get();
+        Comparator<Ranked> rank = Comparator
+                .comparing(Ranked::cap, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(row -> row.instrument().id());
+        if (!term.isEmpty()) {
+            rank = Comparator.<Ranked>comparingInt(row -> relevance(row.instrument(), term)).thenComparing(rank);
+        }
+        return instruments.values().stream()
                 .filter(entry -> market.isEmpty() || entry.instrument().market().equals(market))
                 .filter(entry -> assetType.isEmpty() || entry.instrument().assetType().equals(assetType))
-                .filter(entry -> term.isEmpty() || entry.searchText().contains(term));
-        if (!term.isEmpty()) {
-            matches = matches.sorted(Comparator.comparingInt(entry -> relevance(entry.instrument(), term)));
-        }
-        return matches.skip(offset).limit(limit).map(Entry::instrument).toList();
+                .filter(entry -> term.isEmpty() || entry.searchText().contains(term))
+                .map(Entry::instrument)
+                .map(instrument -> new Ranked(instrument, MarketCapitalization.rankedValue(caps, instrument)))
+                .sorted(rank)
+                .skip(offset).limit(limit)
+                .map(row -> row.cap() == null ? row.instrument() : row.instrument().withMarketCap(row.cap()))
+                .toList();
     }
 
     private static int relevance(Instrument instrument, String term) {
@@ -146,4 +174,5 @@ final class MeritzInstrumentCatalog {
     }
 
     private record Entry(Instrument instrument, String searchText) {}
+    private record Ranked(Instrument instrument, BigDecimal cap) {}
 }

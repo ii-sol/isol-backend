@@ -34,6 +34,7 @@ public class MeritzMarketData implements MarketData {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HHmmss");
     private static final String SOURCE = "MERITZ_REST";
     private static final int MAX_DAILY_PAGES = 5;
+    private static final long DAILY_CONTINUATION_BUDGET_NANOS = Duration.ofMillis(1500).toNanos();
     private final MeritzInstrumentCatalog catalog;
     private final Clock clock;
     private final ConcurrentLruCache<Request, Snapshot> cache;
@@ -51,7 +52,17 @@ public class MeritzMarketData implements MarketData {
     }
 
     public record Instrument(String id, String market, String venue, String symbol, String name,
-                             String currency, String assetType, String logoKey) {}
+                             String currency, String assetType, String logoKey, String marketCapKrw) {
+        public Instrument(String id, String market, String venue, String symbol, String name,
+                String currency, String assetType, String logoKey) {
+            this(id, market, venue, symbol, name, currency, assetType, logoKey, null);
+        }
+
+        Instrument withMarketCap(BigDecimal amount) {
+            return new Instrument(id, market, venue, symbol, name, currency, assetType, logoKey,
+                    amount.setScale(0, java.math.RoundingMode.HALF_UP).toPlainString());
+        }
+    }
     public record Level(String price, Long quantity) {}
     public record OrderBook(String instrumentId, String currency, List<Level> asks, List<Level> bids,
                             String source, Instant receivedAt, boolean delayed) {}
@@ -180,6 +191,7 @@ public class MeritzMarketData implements MarketData {
     }
 
     private Candles dailyCandles(Instrument instrument) {
+        long startedAt = System.nanoTime();
         Endpoint endpoint = dailyEndpoint(instrument);
         Map<String, String> parameters = dailyParams(instrument);
         Snapshot result = read(endpoint, parameters, 60);
@@ -194,7 +206,9 @@ public class MeritzMarketData implements MarketData {
                 }
             }
             String next = result.page().nextKey();
-            if (page == MAX_DAILY_PAGES || result.data().isEmpty() || next.isEmpty() || !visited.add(next)) {
+            // Leave room for one provider timeout inside the role service's 7-second read deadline.
+            if (page == MAX_DAILY_PAGES || result.data().isEmpty() || next.isEmpty() || !visited.add(next)
+                    || System.nanoTime() - startedAt >= DAILY_CONTINUATION_BUDGET_NANOS) {
                 break;
             }
             var continuation = new HashMap<>(parameters);
