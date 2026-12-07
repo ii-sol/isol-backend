@@ -62,6 +62,19 @@ function signIn(role, credentials) {
   return request(role, "/auth/login", { data: credentials });
 }
 
+async function waitUntilReady(check) {
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await wait(600);
+    }
+  }
+}
+
 async function enroll(role, name, status = 200) {
   const credentials = { phoneNum: `010-0083-${String(randomInt(10_000)).padStart(4, "0")}`, accountInfo: "618967" };
   const signup = await request(role, "/auth/join", { data: { ...credentials, name, birthDate: "2012-02-29", profileId: 1 }, status });
@@ -132,16 +145,7 @@ async function main() {
     service("up", "-d", "--no-deps", "--force-recreate", "ledger");
   }
 
-  const deadline = Date.now() + 30_000;
-  for (;;) {
-    try {
-      checkLedgerTls();
-      break;
-    } catch (error) {
-      if (Date.now() >= deadline) throw error;
-      await wait(600);
-    }
-  }
+  await waitUntilReady(checkLedgerTls);
   const confirmed = await request("parent", "/v2/transfers", { ...transfer, status: 201 });
   const replay = await request("parent", "/v2/transfers", { ...transfer, status: 201 });
   const saved = await request("parent", `/v2/transfers/${confirmed.account.id}`, { token: parentLogin.token });
@@ -187,7 +191,7 @@ async function main() {
     } finally {
       service("up", "-d", "--no-deps", "market");
     }
-    await request("child", "/v2/market/instruments?limit=1", { token: childLogin.token });
+    await waitUntilReady(() => request("child", "/v2/market/instruments?limit=1", { token: childLogin.token }));
     assert.deepEqual(roles.map(instance), instances);
     assert.equal(instance("ledger"), currentLedger);
     console.log("PASS market outage and recovery leave both role APIs, account reads and the ledger available");
