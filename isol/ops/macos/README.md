@@ -15,7 +15,9 @@ python3 ops/macos/prepare.py \
 bash "$HOME/Library/Application Support/iSOL/start.sh"
 ```
 
-메리츠 종목 마스터를 사용할 때는 `master/`에 국내·미국 `.mst` 파일을 배치하고 로컬 `.env`에 `ISOL_MERITZ_MASTER_DIR=/master`를 추가한다. 실시간 시세 자격 증명도 이 `.env`에 둔다. MySQL 초기 비밀번호는 Docker 볼륨 생성 시 반영되므로 볼륨을 사용 중이면 파일과 DB 사용자 비밀번호를 같이 갱신한다.
+메리츠 종목 마스터를 사용할 때는 `master/`에 국내·미국 `.mst` 파일을 배치하고 로컬 `.env`에 `ISOL_MERITZ_MASTER_DIR=/master`를 추가한다. 시세 서비스의 `.env`에는 `MERITZ_APP_KEY`, `MERITZ_APP_SECRET`, `MERITZ_MAC_ADDRESS`를 넣는다. 단말 MAC 주소는 구분자 없는 12자리 대문자 16진수다. 이 설정을 바꾼 뒤 `docker --context colima-isol compose up -d --no-deps market`으로 반영한다. [메리츠 공통 헤더](https://openapi.imeritz.com/apiservice/common)
+
+MySQL 초기 비밀번호는 Docker 볼륨 생성 시 반영되므로 볼륨을 사용 중이면 파일과 DB 사용자 비밀번호를 같이 갱신한다.
 
 `GET http://127.0.0.1:41800/api/child/auth/main`과 보호자의 `/api/parent/auth/main`이 둘 다 200을 반환하는지 확인한다. 재배포 시 바이너리나 Caddy 설정을 교체한 경우 해당 컨테이너를 재생성한다. MySQL과 MongoDB는 기존 볼륨을 유지한다.
 

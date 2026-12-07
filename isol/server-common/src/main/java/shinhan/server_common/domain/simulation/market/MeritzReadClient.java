@@ -21,6 +21,7 @@ import org.springframework.web.server.ResponseStatusException;
 final class MeritzReadClient {
     private static final String BASE_URL = "https://openapi.imeritz.com:9443";
     private static final Set<String> SUCCESS_CODES = Set.of("0000", "0001", "5766");
+    private static final Set<String> EXPIRED_TOKEN_CODES = Set.of("EGW00121", "EGW00123");
     private final RestClient http;
     private final String key;
     private final String secret;
@@ -103,15 +104,18 @@ final class MeritzReadClient {
                         if (response.getStatusCode().value() == 429) {
                             throw unavailable("메리츠 조회 요청이 많습니다. 잠시 후 다시 시도해주세요.");
                         }
-                        if (!response.getStatusCode().is2xxSuccessful()) {
-                            throw unavailable("메리츠에서 시세를 제공하지 못했습니다.");
-                        }
                         JsonNode body = response.bodyTo(JsonNode.class);
                         if (body == null) {
                             throw unavailable("메리츠 시세 응답이 비어 있습니다.");
                         }
                         String code = body.path("rsp_cd").asText();
-                        if (SUCCESS_CODES.contains(code) || "5820".equals(code)) {
+                        if (EXPIRED_TOKEN_CODES.contains(code)) {
+                            throw new TokenExpired(token);
+                        }
+                        if ("EGW00200".equals(code)) {
+                            throw unavailable("메리츠 조회 요청이 많습니다. 잠시 후 다시 시도해주세요.");
+                        }
+                        if ("5820".equals(code) || (response.getStatusCode().is2xxSuccessful() && SUCCESS_CODES.contains(code))) {
                             return body.path("data");
                         }
                         throw unavailable("메리츠에서 시세를 제공하지 못했습니다.");
@@ -124,6 +128,9 @@ final class MeritzReadClient {
     private synchronized String token() {
         if (key.isBlank() || secret.isBlank()) {
             throw unavailable("메리츠 시세 조회 설정이 필요합니다.");
+        }
+        if (!macAddress.matches("[0-9A-F]{12}")) {
+            throw unavailable("메리츠 시세 서버의 단말 주소 설정이 필요합니다.");
         }
         if (cached != null && Instant.now().isBefore(cached.expiresAt())) {
             return cached.value();

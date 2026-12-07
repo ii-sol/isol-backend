@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 
 class MeritzMarketDataTest {
     private static final String US = "US:AX:SPY";
@@ -38,7 +39,7 @@ class MeritzMarketDataTest {
         var builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
         market = new MeritzMarketData(new MeritzInstrumentCatalog(""),
-                new MeritzReadClient(builder, "test-key", "test-secret", "test-mac"), CLOCK);
+                new MeritzReadClient(builder, "test-key", "test-secret", "020000000001"), CLOCK);
     }
 
     @Test
@@ -167,6 +168,33 @@ class MeritzMarketDataTest {
         noRequests.verify();
     }
 
+    @Test
+    void missingMacFailsBeforeIssuingAnAccessToken() {
+        var builder = RestClient.builder();
+        var noRequests = MockRestServiceServer.bindTo(builder).build();
+        var readClient = new MeritzReadClient(builder, "test-key", "test-secret", "");
+        var failure = assertThrows(ResponseStatusException.class,
+                () -> readClient.read(MeritzReadClient.Endpoint.KR_QUOTE, Map.of()));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, failure.getStatusCode());
+        assertEquals("메리츠 시세 서버의 단말 주소 설정이 필요합니다.", failure.getReason());
+        noRequests.verify();
+    }
+
+    @Test
+    void refreshesAnExpiredTokenReportedAsHttp500AndAcceptsTheNoRowsCode() {
+        token();
+        server.expect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"rsp_cd\":\"EGW00123\"}"));
+        token();
+        server.expect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"rsp_cd\":\"5820\",\"data\":[]}"));
+
+        assertTrue(market.candles(US, "1d").items().isEmpty());
+        server.verify();
+    }
+
     private void token() {
         server.expect(request -> assertEquals("/oauth2/token", request.getURI().getPath()))
                 .andExpect(method(HttpMethod.POST))
@@ -182,6 +210,7 @@ class MeritzMarketDataTest {
                 })
                 .andExpect(method(HttpMethod.GET))
                 .andExpect(header("Authorization", "Bearer test-token"))
+                .andExpect(header("mac_address", "020000000001"))
                 .andRespond(withSuccess(json, MediaType.APPLICATION_JSON));
     }
 

@@ -94,10 +94,13 @@ class RemoteMarketData implements MarketData {
             return client.get().uri(path).exchange((request, response) -> {
                 JsonNode body = response.bodyTo(JsonNode.class);
                 HttpStatus status = HttpStatus.resolve(response.getStatusCode().value());
+                String detail = body == null ? "" : body.path("error").path("message").asText();
                 if (status == HttpStatus.BAD_REQUEST || status == HttpStatus.NOT_FOUND || status == HttpStatus.CONFLICT) {
-                    String detail = body == null ? "" : body.path("error").path("message").asText();
                     throw new ResponseStatusException(status,
                             detail.isBlank() ? "시세 조회 조건을 확인해주세요." : detail);
+                }
+                if (status == HttpStatus.SERVICE_UNAVAILABLE && !detail.isBlank()) {
+                    throw MeritzReadClient.unavailable(detail);
                 }
                 if (status != HttpStatus.OK || body == null || !body.path("success").asBoolean()
                         || !body.hasNonNull("response")) {
