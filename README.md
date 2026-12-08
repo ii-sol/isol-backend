@@ -5,7 +5,8 @@
 <p align="center">용돈을 벌고, 쓰고, 모으면서 가족과 함께 돈을 배웁니다.</p>
 <p align="center">
   <a href="https://sinhan-isol.site/child/">자녀 데모</a> ·
-  <a href="https://sinhan-isol.site/parent/">보호자 데모</a>
+  <a href="https://sinhan-isol.site/parent/">보호자 데모</a> ·
+  <a href="#화면으로-보는-기능">화면으로 보는 기능</a>
 </p>
 <p align="center">
   <a href="https://github.com/ii-sol/frontend">자녀 웹</a> ·
@@ -24,6 +25,43 @@ iSOL은 초등학생부터 중학생까지의 자녀와 보호자가 함께 쓰�
 | 돈 캘린더에 지출을 적고, 용돈일·상환일 확인하기 | 정기 용돈 약정, 대출 조건과 회차, 자녀가 공유한 저축 목표 살펴보기 |
 | 생활 금융 문제를 풀고, 저축 목표와 계획 세우기 | 자녀를 연결하고, 선택한 자녀의 금융 활동을 함께 살펴보기 |
 | 국내·미국 주식과 ETF를 살펴보고, 모의 환전·주문하기 | 자녀의 첫 매수 조건을 검토하고, 모의투자 결과 함께 보기 |
+
+## 화면으로 보는 기능
+
+자녀와 보호자가 테스트 계정으로 브라우저에서 실제 흐름을 실행한 화면입니다. 모의투자 화면은 검증용 시세를 사용했습니다. 화면을 누르면 크게 볼 수 있습니다.
+
+### 미션 요청부터 보상 입금까지
+
+자녀가 미션 내용을 적어 보호자에게 보냅니다. 보호자가 완료를 승인하면 보상 지급 결과가 미션 상세에 표시되고, 자녀는 계좌 입출금 내역에서 같은 보상을 확인할 수 있습니다.
+
+<p align="center">
+  <a href="docs/demo/mission-request.webp"><img src="docs/demo/mission-request.webp" width="228" alt="자녀가 심부름 미션을 요청할 보호자를 선택한 화면"></a>
+  <a href="docs/demo/mission-approved.webp"><img src="docs/demo/mission-approved.webp" width="228" alt="보호자 화면의 미션 완료 승인과 50,000원 보상 지급 완료"></a>
+  <a href="docs/demo/mission-ledger.webp"><img src="docs/demo/mission-ledger.webp" width="228" alt="자녀 계좌 입출금 내역의 50,000원 미션 보상"></a>
+</p>
+
+### 가족 송금
+
+연결된 가족의 이름과 가린 계좌번호를 보고 수취인을 고릅니다. 보호자와 자녀 모두 송금할 수 있으며, 완료 화면에서 보낸 금액을 확인하거나 계좌 입출금 내역으로 이동할 수 있습니다.
+
+<p align="center">
+  <a href="docs/demo/family-recipient.webp"><img src="docs/demo/family-recipient.webp" width="256" alt="자녀가 송금할 수취인으로 연결된 보호자를 선택하는 화면"></a>
+  <a href="docs/demo/transfer-receipt.webp"><img src="docs/demo/transfer-receipt.webp" width="256" alt="2,000원 송금이 완료된 화면과 계좌 입출금 내역 버튼"></a>
+</p>
+
+### 돈 캘린더
+
+자녀와 보호자는 날짜별로 지출, 용돈, 대출과 상환 일정을 확인할 수 있습니다. 아래 화면에서는 보호자가 자녀의 모의 매매와 환전 기록을 해당 날짜에서 살펴봅니다.
+
+[![보호자 돈 캘린더의 월간 달력과 선택한 날짜의 국내·미국 모의 매매 및 환전 내역](docs/demo/money-calendar.webp)](docs/demo/money-calendar.webp)
+
+### 국내·미국 주식과 ETF 모의투자
+
+자녀가 종목의 차트와 호가를 확인하고, 모의 환전 후 미국 종목을 주문할 수 있습니다. 아래의 애플 화면에서 개장 전 시세와 일봉을 볼 수 있으며, 보호자 웹에서는 자녀의 주문과 보유 종목을 확인할 수 있습니다.
+
+[![자녀 모의투자 화면의 애플 주식, 개장 전 시세, 일봉 차트와 모의 주문](docs/demo/us-market.webp)](docs/demo/us-market.webp)
+
+용돈 요청과 정기 약정, 대출 심사, 저축 목표와 생활 금융 연습 화면도 각 역할의 README에서 볼 수 있습니다. [자녀 웹 화면](https://github.com/ii-sol/frontend#화면으로-보는-기능) · [보호자 웹 화면](https://github.com/ii-sol/frontend-B#화면으로-보는-기능)
 
 ## 서비스 구조
 
